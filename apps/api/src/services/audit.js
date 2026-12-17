@@ -1,0 +1,2 @@
+import { Audit } from '../models/index.js';
+export async function audit(req, s, entityType, entityId, action, changes = {}, areaId = null) { await Audit.create([{ actorId: req.user._id, actorRole: req.user.role, entityType, entityId, action, changes, areaId, requestId: req.requestId }], { session: s }); }

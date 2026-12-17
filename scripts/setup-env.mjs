@@ -1,0 +1,3 @@
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';import {randomBytes} from 'node:crypto';
+for(const app of ['api','web']){const file=`apps/${app}/.env`;if(existsSync(file)){console.log(`${file} already exists; not modified`);continue;}let data=readFileSync(`${file}.example`,'utf8');if(app==='api')data=data.replace('replace-with-a-random-secret-at-least-32-characters',randomBytes(48).toString('hex'));writeFileSync(file,data,{flag:'wx'});console.log(`Created ${file}`);}
+console.log('Set GEOCODER_CONTACT in apps/api/.env before geocoding. Set MONGODB_URI and the three CLOUDINARY_* variables in apps/api/.env. Docker is not required.');

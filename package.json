@@ -1,0 +1,26 @@
+{
+  "name": "parklane",
+  "private": true,
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB \"npm run dev -w @parklane/api\" \"npm run dev -w @parklane/web\"",
+    "build": "npm run build -w @parklane/web",
+    "test": "npm run test -w @parklane/api",
+    "check": "node scripts/check.cjs",
+    "test:integration": "node apps/api/tests/integration.mjs",
+    "seed:admin": "npm run seed:admin -w @parklane/api",
+    "seed:demo": "npm run seed:demo -w @parklane/api",
+    "setup:env": "node scripts/setup-env.mjs",
+    "migrate:v4": "npm run migrate:v4 -w @parklane/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "typescript": "^5.7.3"
+  }
+}

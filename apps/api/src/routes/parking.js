@@ -1,0 +1,26 @@
+import {areaSqMeters} from '../services/regulations.js';
+import { Router } from 'express';
+import { z } from 'zod';
+import { Parking, Media, Review, Audit, User, Report } from '../models/index.js';
+import { R, statuses, roleScope, rules } from '../services/domain.js';
+import { parse, survey, id, version, action, queryParking, pagination } from '../services/validation.js';
+import { roles } from '../middleware/auth.js';
+import { wrap, ok, list } from '../middleware/http.js';
+import { transaction } from '../config/db.js';
+import { audit } from '../services/audit.js';
+import { scoped, record, areaCheck, draft, updateRecord, lifecycle, filters, detail, auditScope } from '../services/parking.js';
+export const parkingRoutes = Router();
+const staff = roles(R.A, R.T, R.S), editor = roles(R.A, R.S);
+parkingRoutes.get('/dashboard',staff,wrap(async(req,res)=>{const scope=roleScope(req.user),counts=Object.fromEntries(await Promise.all(statuses.map(async status=>[status,await Parking.countDocuments({$and:[scope,{status}]})])));const [flagged,capacity]=await Promise.all([Parking.countDocuments({$and:[scope,{'safetyFlag.active':true,status:'PUBLISHED'}]}),Parking.aggregate([{$match:{$and:[scope,{status:'PUBLISHED',isDemo:{$ne:true}}]}},{$group:{_id:null,total:{$sum:'$capacity.total'},car:{$sum:'$capacity.car'},bike:{$sum:'$capacity.bike'},unknownSplit:{$sum:{$cond:[{$or:[{$eq:[{$ifNull:['$capacity.car',null]},null]},{$eq:[{$ifNull:['$capacity.bike',null]},null]}]},1,0]}}}}])]);const extra=req.user.role===R.A?{activeSurveyOfficers:await User.countDocuments({role:R.S,isActive:true}),pendingReports:await Report.countDocuments({status:{$in:['SUBMITTED','UNDER_REVIEW','ASSIGNED']}}),reverificationDue:await Parking.countDocuments({status:'PUBLISHED',isDemo:{$ne:true},reverifyAt:{$lte:new Date()}})}:{};ok(res,{counts,flagged,capacity:capacity[0]||{total:0,car:0,bike:0,unknownSplit:0},...extra});}));
+parkingRoutes.get('/parking', staff, wrap(async (req, res) => { const q = parse(queryParking, req.query); const a = await list(Parking, scoped(req, filters(q)), q); ok(res, a.data, a.meta); }));
+parkingRoutes.post('/parking', editor, wrap(async (req, res) => { const b = parse(survey.extend({ areaId: id }), req.body); const p = await transaction(async (s) => { const a = await areaCheck(req, b.areaId, s); const [p] = await Parking.create([{ ...b, areaSqMeters:areaSqMeters(b.boundary), isDemo: a.code.startsWith('DEMO_'), createdBy: req.user._id, updatedBy: req.user._id }], { session: s }); await audit(req, s, 'PARKING', p._id, 'CREATE_DRAFT', { name: p.name }, p.areaId); return p; }); ok(res, detail(p, req.user), null, 201); }));
+parkingRoutes.get('/parking/:id', staff, wrap(async (req, res) => { const p = await record(req); const media = await Media.find({ parkingId: p._id, status: { $ne: 'DELETED' } }).select('-objectKey').lean(); ok(res, { ...detail(p, req.user), media }); }));
+parkingRoutes.patch('/parking/:id', editor, wrap(async (req, res) => { const { version: v, ...b } = parse(survey.extend({ version }), req.body); const p = await transaction(async (s) => { const p = await record(req, s); draft(p, v); const a = await areaCheck(req, b.areaId || p.areaId, s); const n = await updateRecord(req, p, { ...b, isDemo: p.isDemo || a.code.startsWith('DEMO_') }, s); await audit(req, s, 'PARKING', p._id, 'EDIT_DRAFT', { before: Object.fromEntries(Object.keys(b).map(k => [k, p[k]])), after: b }, n.areaId); return n; }); ok(res, detail(p, req.user)); }));
+for (const [act, rule] of Object.entries(rules))
+    parkingRoutes.post(`/parking/:id/${act}`, roles(...rule.roles), wrap(async (req, res) => { const b = parse(action, req.body); const p = await transaction(async (s) => lifecycle(req, await record(req, s), act, b, s)); ok(res, detail(p, req.user)); }));
+parkingRoutes.get('/reviews', roles(R.T), wrap(async (req, res) => { const q = parse(pagination.extend({ areaId: id.optional(), status:z.enum(statuses).optional() }).strict(), req.query); const f = { $or: q.status ? [{status:q.status}] : [{ status: {$in:['SUBMITTED','UNDER_REVIEW']} }, { status: 'PUBLISHED', 'safetyFlag.active': true }], ...(q.areaId ? { areaId: q.areaId } : {}) }; const a = await list(Parking, scoped(req,f), q); ok(res, a.data, a.meta); }));
+parkingRoutes.get('/parking/:id/history', staff, wrap(async (req, res) => { const p = await record(req); const f = req.user.role === R.S ? { actorId: req.user._id } : {}; const [reviews, auditLogs] = await Promise.all([Review.find({ parkingId: p._id, ...f }).sort({ createdAt: -1 }).limit(100).lean(), Audit.find({ entityType: 'PARKING', entityId: p._id, ...f }).sort({ createdAt: -1 }).limit(100).lean()]); ok(res, { reviews, auditLogs }); }));
+parkingRoutes.get('/audit', staff, wrap(async (req, res) => { const q = parse(pagination.extend({ actorId: id.optional(), entityId: id.optional(), action: z.string().max(80).optional(), from: z.string().datetime().optional(), to: z.string().datetime().optional() }).strict(), req.query); const f = {}; for (const k of ['actorId', 'entityId', 'action'])
+    if (q[k])
+        f[k] = q[k]; if (q.from || q.to)
+    f.createdAt = { ...(q.from ? { $gte: new Date(q.from) } : {}), ...(q.to ? { $lte: new Date(q.to) } : {}) }; const a = await list(Audit, { $and: [await auditScope(req), f] }, q, { createdAt: -1 }); ok(res, a.data, a.meta); }));

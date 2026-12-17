@@ -1,0 +1,31 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import rateLimit from 'express-rate-limit';
+import mongoose from 'mongoose';
+import { config, checkConfig } from './config/env.js';
+import { connect } from './config/db.js';
+import { requestId, checkOrigin, notFound, errorHandler, ok, limitHandler } from './middleware/http.js';
+import { auth } from './middleware/auth.js';
+import { authRoutes } from './routes/auth.js';
+import { adminRoutes } from './routes/admin.js';
+import { parkingRoutes } from './routes/parking.js';
+import { mediaRoutes } from './routes/media.js';
+import { publicRoutes } from './routes/public.js';
+import {publicExtensions,staffExtensions} from './routes/extensions.js';
+checkConfig();
+await connect();
+const app = express();
+app.disable('x-powered-by');
+if (config.production)
+    app.set('trust proxy', 1);
+app.use(helmet(), requestId, cors({ origin: config.origin, credentials: true, allowedHeaders: ['Content-Type', 'Authorization', 'If-Match'], methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'] }), express.json({ limit: '1mb' }), cookieParser(), checkOrigin, rateLimit({ handler: limitHandler, windowMs: 60000, limit: 300, standardHeaders: true, legacyHeaders: false }));
+app.get('/api/v1/health', (req, res) => mongoose.connection.readyState === 1 ? ok(res, { status: 'ok' }) : res.status(503).json({ success: false, error: { code: 'UNAVAILABLE', message: 'Service unavailable' } }));
+app.use('/api/v1/public', publicExtensions, publicRoutes);
+app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/staff', auth, adminRoutes, staffExtensions, parkingRoutes, mediaRoutes);
+app.use(notFound, errorHandler);
+const server = app.listen(config.port, () => console.log(`ParkLane API listening on ${config.port}`));
+for (const sig of ['SIGINT', 'SIGTERM'])
+    process.on(sig, () => server.close(async () => { await mongoose.disconnect(); process.exit(0); }));
