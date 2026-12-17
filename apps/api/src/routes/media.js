@@ -1,6 +1,6 @@
 import express, { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from '../middleware/rate-limit.js';
 import { z } from 'zod';
 import { Media } from '../models/index.js';
 import { R, fail } from '../services/domain.js';
@@ -11,7 +11,8 @@ import { transaction } from '../config/db.js';
 import { audit } from '../services/audit.js';
 import { record, draft, updateRecord, areaCheck } from '../services/parking.js';
 import { maxBytes, ensureStorage, processUpload, cleanObject } from '../services/storage.js';
-import { allowedMime } from '../services/image-policy.js';
+import { config } from '../config/env.js';
+import { allowedMime, VERCEL_IMAGE_BYTES } from '../services/image-policy.js';
 import { viewUrl } from '../services/media-access.js';
 export const mediaRoutes = Router();
 const editor = roles(R.A, R.S), staff = roles(R.A, R.T, R.S);
@@ -20,7 +21,7 @@ const clean = m => ({ _id: m._id, parkingId: m.parkingId, kind: m.kind, status: 
 const matchVersion = req => parse(version, Number(req.get('If-Match') ?? NaN));
 mediaRoutes.post('/parking/:id/media', editor, wrap(async (req, res) => {
     const b = parse(fileSchema, req.body);
-    if (b.sizeBytes > maxBytes(b.kind)) fail(413, 'FILE_TOO_LARGE', 'File exceeds limit');
+    if (b.sizeBytes > Math.min(maxBytes(b.kind), config.serverless ? VERCEL_IMAGE_BYTES : Infinity)) fail(413, 'FILE_TOO_LARGE', 'File exceeds limit');
     ensureStorage();
     const key = `parklane/parking/${parse(id, req.params.id)}/${randomUUID()}`;
     const result = await transaction(async s => {
@@ -45,7 +46,7 @@ mediaRoutes.post('/parking/:id/media/:mediaId/complete', editor, rateLimit({ win
     const m = must(await Media.findOne({ _id: parse(id, req.params.mediaId), parkingId: p._id, status: { $in: ['PENDING','FAILED'] }, storageProvider: 'cloudinary' }));
     if (!allowedMime.includes(req.get('Content-Type')) || req.get('Content-Type') !== m.mimeType) fail(415, 'INVALID_IMAGE', 'Select the same image file type as the pending upload');
     ensureStorage(); req.uploadInfo = { p, m, v }; next();
-}), uploadSlot, express.raw({ type: allowedMime, limit: '25mb', inflate: false }), wrap(async (req,res) => {
+}), uploadSlot, express.raw({ type: allowedMime, limit: config.serverless ? VERCEL_IMAGE_BYTES : '25mb', inflate: false }), wrap(async (req,res) => {
     const { p,m,v } = req.uploadInfo;
     if (!Buffer.isBuffer(req.body)) fail(422, 'UPLOAD_MISSING', 'Choose an image file and retry');
     // Unique attempt IDs prevent a stale concurrent request replacing an approved file.

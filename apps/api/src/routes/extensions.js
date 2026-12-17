@@ -1,9 +1,10 @@
 import express,{Router} from 'express';
+import {config} from '../config/env.js';
 import {processUpload,downloadImage,cleanObject} from '../services/storage.js';
 import {allowedMime} from '../services/image-policy.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from '../middleware/rate-limit.js';
 import {Parking,Report,Event,User,Review} from '../models/index.js';
 import {roles} from '../middleware/auth.js';
 import {wrap,ok,must,list,limitHandler} from '../middleware/http.js';
@@ -22,7 +23,7 @@ publicExtensions.post('/reports',limit(3),wrap(async(req,res)=>{const b=parse(z.
 publicExtensions.get('/reports/:reference',limit(15),wrap(async(req,res)=>{const r=must(await Report.findOne({reference:parse(z.string().regex(/^PLR-[A-F0-9]{32}$/),req.params.reference)}).select('reference status createdAt resolvedAt').lean());ok(res,r);}));
 // Possession of the unguessable report reference permits one optional evidence upload. Only admin can read it.
 publicExtensions.post('/reports/:reference/evidence',limit(3),express.raw({type:allowedMime,limit:'2mb'}),wrap(async(req,res)=>{const reference=parse(z.string().regex(/^PLR-[A-F0-9]{32}$/),req.params.reference),mime=req.get('content-type');if(!allowedMime.includes(mime)||!Buffer.isBuffer(req.body)||!req.body.length)fail(415,'INVALID_IMAGE','Choose a JPEG, PNG or WebP (up to 2 MB)');const r=await Report.findOneAndUpdate({reference,status:'SUBMITTED',evidenceStatus:{$in:['NONE','FAILED']}},{$set:{evidenceStatus:'UPLOADING',evidenceLeaseAt:new Date()}},{new:true});if(!r)fail(409,'EVIDENCE_NOT_AVAILABLE','Evidence already uploaded or report under review');const key=`parklane/reports/${r._id}/${randomUUID()}`;try{await processUpload({kind:'PHOTO',mimeType:mime,sizeBytes:req.body.length},req.body,mime,key);await Report.updateOne({_id:r._id,evidenceStatus:'UPLOADING'},{$set:{evidenceStatus:'READY',evidenceKey:key},$unset:{evidenceLeaseAt:1}});ok(res,{evidenceStatus:'READY'});}catch(e){await cleanObject(key);await Report.updateOne({_id:r._id,evidenceStatus:'UPLOADING'},{$set:{evidenceStatus:'FAILED'},$unset:{evidenceLeaseAt:1}});throw e;}}));
-staffExtensions.get('/reports/:id/evidence',admin,wrap(async(req,res)=>{const r=must(await Report.findOne({_id:parse(id,req.params.id),evidenceStatus:'READY'}).select('+evidenceKey'));const bytes=await downloadImage(r.evidenceKey);res.set('Cache-Control','private, no-store');ok(res,{image:'data:image/jpeg;base64,'+bytes.toString('base64')});}));
+staffExtensions.get('/reports/:id/evidence',admin,wrap(async(req,res)=>{const r=must(await Report.findOne({_id:parse(id,req.params.id),evidenceStatus:'READY'}).select('+evidenceKey'));const bytes=await downloadImage(r.evidenceKey,config.serverless ? 3_000_000 : undefined);res.set('Cache-Control','private, no-store');ok(res,{image:'data:image/jpeg;base64,'+bytes.toString('base64')});}));
 staffExtensions.get('/reports/:id/contact',admin,wrap(async(req,res)=>{const r=must(await Report.findById(parse(id,req.params.id)).select('+contact'));res.set('Cache-Control','private, no-store');await audit(req,null,'REPORT',r._id,'CONTACT_VIEWED');ok(res,{contact:r.contactConsent?r.contact||null:null});}));
 staffExtensions.get('/reports',admin,wrap(async(req,res)=>{const q=parse(pagination.extend({status:z.enum(reportStatuses).optional()}).strict(),req.query);const a=await list(Report,q.status?{status:q.status}:{},q);ok(res,a.data,a.meta);}));
 const transitions={SUBMITTED:['UNDER_REVIEW','REJECTED','DUPLICATE'],UNDER_REVIEW:['ASSIGNED','RESOLVED','REJECTED','DUPLICATE'],ASSIGNED:['UNDER_REVIEW','RESOLVED','REJECTED','DUPLICATE'],RESOLVED:[],REJECTED:[],DUPLICATE:[]};

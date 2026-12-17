@@ -1,0 +1,32 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm install --include=dev --include=optional",
+  "buildCommand": "npm run build",
+  "outputDirectory": "apps/web/dist",
+  "functions": {
+    "api/handler.mjs": {
+      "maxDuration": 120
+    }
+  },
+  "regions": [
+    "bom1"
+  ],
+  "routes": [
+    {
+      "src": "/api/v1/(.*)",
+      "dest": "/api/handler?__pl_route=$1"
+    },
+    {
+      "handle": "filesystem"
+    },
+    {
+      "src": "/api(?:/.*)?",
+      "dest": "/api/handler"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/index.html"
+    }
+  ]
+}

@@ -3,7 +3,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import argon2 from 'argon2';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from '../middleware/rate-limit.js';
 import { User, Session } from '../models/index.js';
 import { config, duration } from '../config/env.js';
 import { transaction } from '../config/db.js';

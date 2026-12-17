@@ -1,5 +1,6 @@
 import { fail } from './domain.js';
 export const MAX_STORED_BYTES = 9_500_000;
+export const VERCEL_IMAGE_BYTES = 4_000_000;
 export const MAX_PIXELS = 25_000_000;
 export const MAX_INPUT_PIXELS = 80_000_000;
 export const maxBytes = kind => (kind === 'PANORAMA_360' ? 25 : 10) * 1024 * 1024;

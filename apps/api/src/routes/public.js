@@ -1,7 +1,8 @@
+import { sharedGeocode } from '../services/shared-geocode.js';
 import {permissionAt,recommend,publicCode,configuredWeights} from '../services/regulations.js';
 import {logSearch} from './extensions.js';
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from '../middleware/rate-limit.js';
 import { z } from 'zod';
 import { Parking, Media } from '../models/index.js';
 import { config } from '../config/env.js';
@@ -22,16 +23,29 @@ publicRoutes.get('/suggestions',rateLimit({handler:limitHandler,windowMs:60000,l
 publicRoutes.get('/parking/:id', wrap(async (req, res) => { const p = must(await Parking.findOne({ ...base(), _id: parse(id, req.params.id) }).select(fields).lean()), m = await Media.find({ parkingId: p._id, status: 'READY' }).lean(); res.set('Cache-Control','no-store'); ok(res, { ...cleanPublic(p), permission:permissionAt(p), parkingCode:p.parkingCode||publicCode(p._id), media: m.map(x => ({ _id: x._id, kind: x.kind, hotspots:x.hotspots||[], url: viewUrl(x) })).filter(x => x.url) }); }));
 const cache = new Map();
 let last = 0, pending = Promise.resolve();
-async function geocode(q) { const key = q.toLowerCase(), hit = cache.get(key); if (hit && Date.now() - hit.time < 86400000)
-    return hit.data; const task = pending.then(async () => { const again = cache.get(key); if (again && Date.now() - again.time < 86400000)
-    return again.data; await new Promise(r => setTimeout(r, Math.max(0, 1100 - (Date.now() - last)))); last = Date.now(); const url = new URL(config.geocoder.replace(/\/$/, '') + '/search'); url.search = new URLSearchParams({ q: `${q}, Nagpur, Maharashtra, India`, format: 'jsonv2', limit: '5', countrycodes: 'in' }); let r; try {
-    r = await fetch(url, { headers: { 'User-Agent': `ParkLane/1.0 (${config.contact || 'local development'})` }, signal: AbortSignal.timeout(9000) });
+async function fetchGeocode(q) {
+    const url = new URL(config.geocoder.replace(/\/$/, '') + '/search');
+    url.search = new URLSearchParams({ q: `${q}, Nagpur, Maharashtra, India`, format: 'jsonv2', limit: '5', countrycodes: 'in' });
+    let response;
+    try { response = await fetch(url, { headers: { 'User-Agent': `ParkLane/1.0 (${config.contact || 'local development'})` }, signal: AbortSignal.timeout(9000) }); }
+    catch { fail(503, 'GEOCODER_UNAVAILABLE', 'Place search unavailable; try GPS or map selection'); }
+    if (!response.ok) fail(503, 'GEOCODER_UNAVAILABLE', 'Place search unavailable');
+    return (await response.json()).map(x => ({ name:x.display_name, lat:Number(x.lat), lng:Number(x.lon) }));
 }
-catch {
-    fail(503, 'GEOCODER_UNAVAILABLE', 'Place search unavailable; try GPS or map selection');
-} if (!r.ok)
-    fail(503, 'GEOCODER_UNAVAILABLE', 'Place search unavailable'); const data = (await r.json()).map(x => ({ name: x.display_name, lat: Number(x.lat), lng: Number(x.lon) })); if (cache.size >= 500)
-    cache.delete(cache.keys().next().value); cache.set(key, { time: Date.now(), data }); return data; }); pending = task.catch(() => { }); return task; }
+async function geocode(q) {
+    if (config.serverless) {
+        if (!config.contact || config.contact.startsWith('replace-')) fail(503,'GEOCODER_NOT_CONFIGURED','Set GEOCODER_CONTACT to a real contact address; use GPS or map selection meanwhile');
+        return sharedGeocode(q,fetchGeocode);
+    }
+    const key=q.toLowerCase(), hit=cache.get(key);
+    if(hit && Date.now()-hit.time<86400000) return hit.data;
+    const task=pending.then(async()=>{
+        const again=cache.get(key);if(again&&Date.now()-again.time<86400000)return again.data;
+        await new Promise(r=>setTimeout(r,Math.max(0,1100-(Date.now()-last))));last=Date.now();
+        const data=await fetchGeocode(q);if(cache.size>=500)cache.delete(cache.keys().next().value);
+        cache.set(key,{time:Date.now(),data});return data;
+    });pending=task.catch(()=>{});return task;
+}
 publicRoutes.get('/geocode', rateLimit({ handler: limitHandler, windowMs: 60000, limit: 10 }), wrap(async (req, res) => { const { q } = parse(z.object({ q: z.string().trim().min(2).max(120) }).strict(), req.query); ok(res, await geocode(q)); }));
 
 // Short-lived app-level media tickets: recheck parking state and current staff scope on every read.

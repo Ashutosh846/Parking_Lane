@@ -11,12 +11,12 @@ async function raw(path, opts = {}) { const { body, headers, binary, ...rest } =
     response = await fetch(base + path, { ...rest, credentials: 'include', headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers }, ...(binary !== undefined ? { body: binary } : body !== undefined ? { body: JSON.stringify(body) } : {}) });
 }
 catch {
-    throw new ApiError(0, { message: 'Cannot connect to the server. Check that npm run dev is running.' });
+    throw new ApiError(0, { message: 'Cannot connect to ParkLane. Check your connection or the API deployment.' });
 } let result; try {
     result = await response.json();
 }
 catch {
-    throw new ApiError(response.status, { message: 'Unexpected server response' });
+    throw new ApiError(response.status, { message: response.status === 413 ? 'Image exceeds the hosted upload limit. Choose a smaller file.' : 'Unexpected server response' });
 } if (!response.ok || !result.success)
     throw new ApiError(response.status, result.error); return result; }
 export async function refresh() { if (!refreshTask)

@@ -3,3 +3,8 @@ node_modules/
 *.local
 **/dist/
 coverage/
+
+.vercel/
+.env.*
+!.env.example
+!.env.vercel.example

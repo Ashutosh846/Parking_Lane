@@ -1,3 +1,7 @@
+# Vercel hosting edition
+
+This archive extends V4 for **one Vercel project** hosting the React build and Express API at the same HTTPS origin. MongoDB Atlas and Cloudinary remain external services. Docker is not required. See [Vercel deployment guide](docs/VERCEL_DEPLOYMENT.md) before importing this repository. Local `npm run dev` remains supported.
+
 # ParkLane V4 — Atlas + Cloudinary GIS upgrade (no Docker)
 
 **Start with [V4 upgrade instructions and feature/limitation matrix](docs/UPGRADE_V4.md).** The [V4 API contract](docs/API_V4.md) documents new routes and intentional workflow changes. V4 is an upgrade of the actual V3 source, retains existing authentication, collections and cloud stack, and adds regulation-based recommendations, reporting, QR codes, analytics and advanced geometry. It does not track vacancy. No Docker is needed. The remainder of this README and the original technical/testing documents describe the V3 baseline; V4 docs supersede differences in status, fields, route counts and features. For existing users, copy both `.env` files securely, do not re-seed, back up Atlas, and run `npm run migrate:v4` before development.

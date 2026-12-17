@@ -6,7 +6,7 @@
     "apps/web"
   ],
   "engines": {
-    "node": ">=22"
+    "node": "22.x"
   },
   "scripts": {
     "dev": "concurrently -k -n API,WEB \"npm run dev -w @parklane/api\" \"npm run dev -w @parklane/web\"",
@@ -17,7 +17,8 @@
     "seed:admin": "npm run seed:admin -w @parklane/api",
     "seed:demo": "npm run seed:demo -w @parklane/api",
     "setup:env": "node scripts/setup-env.mjs",
-    "migrate:v4": "npm run migrate:v4 -w @parklane/api"
+    "migrate:v4": "npm run migrate:v4 -w @parklane/api",
+    "smoke:vercel": "node scripts/smoke-vercel.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",
