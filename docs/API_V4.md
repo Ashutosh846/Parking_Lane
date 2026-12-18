@@ -1,31 +1,47 @@
-# V4 API additions and changes
+# ParkLane API Documentation (Vidarbha & Shop Owner Release)
 
-Base: `/api/v1`. Existing routes and JWT authorization remain; the V4 lifecycle deliberately adds a mandatory review step and distinct return/deactivation states. Responses use `{success,data,meta?}`; errors retain `{success:false,error:{code,message,fields?}}`. Existing routes are documented in the baseline `TECHNICAL_SPEC.md`; this file supersedes old lifecycle and media/nearby behavior where different.
+Base: `/api/v1`. Responses use `{success,data,meta?}`; errors use `{success:false,error:{code,message,fields?}}`.
+
+## Public Endpoints (Anonymous)
+
+| Method / route | Notes |
+|---|---|
+| GET `/public/regions` | Vidarbha regional metadata, divisions, and GeoJSON MultiPolygon boundary with OSM attribution |
+| GET `/public/districts` | All 11 Vidarbha districts (Nagpur & Amravati Divisions) with centroids, bounding boxes, and GeoJSON MultiPolygons |
+| GET `/public/talukas?district=...` | Verified talukas for a Vidarbha district |
+| GET `/public/places/suggest?q=&district=&limit=&lat=&lng=` | Vidarbha-wide place autocomplete using configured provider (`geoapify` / `locationiq` / `photon` / `local`) + DB fallback; filtered to Vidarbha boundary |
+| GET `/public/suggestions?q=&district=` | Local Vidarbha directory suggestions (backward-compatible alias) |
+| GET `/public/parking` | Filters: `bbox`, `district`, `taluka`, `city`, `locality`, `ownershipType` (`GOVERNMENT`/`BUSINESS`), `eligibility`, `fee`, `accessible`, `vehicle`, `page`, `limit` |
+| GET `/public/parking/nearby` | Nearby weighted recommendations across Vidarbha: `lat`, `lng`, `radius` (100..2000), `vehicle`, `arrival`, `duration`, `fee`, `accessible`, `maxCost`, `maxWalk`, `district`, `ownershipType`, `eligibility`, `includeRestricted` |
+| GET `/public/parking/:id` | Public parking detail with associated business name, eligibility, media, and regulations |
+| POST `/public/navigation` | `{parkingId,origin:[lng,lat],destination:[lng,lat]}` drive + walk GeoJSON legs via openrouteservice |
+| POST `/public/reports` | Citizen reports with automatic district/taluka tagging |
+| GET `/public/code/:code` | Permanent QR lookup (`PKL-NGP-...`, `PKL-AMT-...`, etc.) |
+
+## Shop Owner Endpoints (`SHOP_OWNER` role)
+
+| Method / route | Notes |
+|---|---|
+| POST `/owners/register` | Public Shop Owner + initial Business registration (rate-limited, forces `SHOP_OWNER` role & `PENDING_VERIFICATION` status) |
+| GET / PATCH `/owners/profile` | Owner profile and verification status |
+| GET `/owners/dashboard` | Database-driven facility counts, car/2W capacity, reports count, last updated |
+| GET / POST `/owners/businesses` & PATCH `/owners/businesses/:id` | Manage owner's commercial establishments |
+| POST `/owners/businesses/:id/documents` & GET `/owners/businesses/:id/documents/:docIndex` | Private Cloudinary upload/view for authorization proof |
+| GET / POST `/owners/parking`, GET / PATCH `/owners/parking/:id` | Create & edit own business parking drafts (7-step wizard) |
+| POST `/owners/parking/:id/submit` | Submit own draft for Traffic Police verification (requires verified owner account) |
+| POST/COMPLETE/DELETE/PATCH `/owners/parking/:id/media*` | Cloudinary photo & 360° panorama management |
+| GET / POST `/owners/parking/:id/revisions` | Non-material updates apply with audit; material changes create a `ParkingRevision` while retaining safe published info |
+| POST `/owners/parking/:id/temporary-closure` | Immediate operator temporary closure / reopening |
+| GET `/owners/reports` & GET `/owners/analytics` | Facility-scoped citizen feedback (without citizen contacts) and activity analytics |
+
+## Staff & Regional Authority Endpoints
 
 | Method / route | Role | Notes |
 |---|---|---|
-| POST `/staff/parking/:id/review` | Police | `{version}`; submitted → under review |
-| POST `/staff/parking/:id/approve` | Police | `{version}`; now only under review |
-| POST `/staff/parking/:id/return` | Police | `{version,reason}`; returned, editable |
-| POST `/staff/parking/:id/reject` | Police | `{version,reason}`; rejected |
-| POST `/staff/parking/:id/suspend` | Police/NMC | `{version,reason}`; suspended |
-| POST `/staff/parking/:id/deactivate` | NMC | `{version,reason}`; deactivated |
-| POST `/staff/parking/:id/restrictions` | Police/NMC | `{version,kind,startAt,endAt,vehicleTypes,reason}` ISO timestamps, TEMPORARY/EMERGENCY, empty vehicle list = all |
-| PATCH `/staff/parking/:id/reverify` | NMC | `{version,reverifyAt}` ISO timestamp |
-| PATCH `/staff/parking/:id/media/:mediaId/hotspots` | Editor in draft scope | `{version,hotspots:[{kind,label,pitch,yaw}]}`, at most 20 |
-| GET `/staff/reviews?status=UNDER_REVIEW` | Police | Optional status and area/pagination |
-| GET `/staff/dashboard` | Staff scoped | Status and capacity metrics; admin-only report/staff/due stats |
-| GET `/public/parking/nearby` | Anonymous | lat,lng,radius (100,250,500,1000,2000), vehicle, optional arrival ISO, duration minutes, fee, accessible, maxCost, maxWalk; real eligible records ordered by score; demo records clearly identified |
-| GET `/public/suggestions?q=...` | Anonymous | Registered parking-name suggestions; not Nominatim autocomplete |
-| POST `/public/navigation` | Anonymous | `{parkingId,origin:[lng,lat],destination:[lng,lat]}`; actual provider data when configured |
-| POST `/public/reports` | Anonymous | `{parkingId?,category,description,coordinates?,contact?,contactConsent?,website?}`; creates report reference; website honeypot must be empty |
-| POST `/public/reports/:reference/evidence` | Anonymous with private reference | Binary JPEG/PNG/WebP ≤2 MB; one photo, only while submitted; private Cloudinary |
-| GET `/public/reports/:reference` | Anonymous with private reference | Status and timestamps only |
-| GET `/staff/reports` | NMC | status,page,limit; private details |
-| PATCH `/staff/reports/:id` | NMC | `{status,priority,assignedTo?,note}`; status transition checked |
-| GET `/staff/reports/:id/evidence` | NMC | private image data URI, no-store |
-| GET `/staff/reports/:id/contact` | NMC | consented contact only, audit logged, no-store |
-| GET `/public/code/:code` | Anonymous | Permanent code lookup, records QR page-load event |
-| GET `/staff/analytics` | NMC | from,to (ISO), ward,locality,vehicle; aggregates (inventory is snapshot) |
-
-New survey fields on existing create/patch: `exit`, `ward`, `locality`, `roadWidthMeters`, `usableWidthMeters`, `capacity.car`, `capacity.bike`, `capacity.accessible`, `maxDurationMinutes`, optional `timing.windows[].vehicleTypes/permission`, and `specialSchedules:[{date,start,end,vehicleTypes?,permission}]`. No client-provided parking code or approval allowed. Existing records with total-only capacity remain supported and are shown as unsplit. Dates/times evaluated in Asia/Kolkata; intervals are end-exclusive. Special schedules override the regular schedule for that vehicle/date. Material edits require draft state.
+| GET `/staff/owners` | Admin (jurisdiction) | List Shop Owners & businesses in jurisdiction |
+| POST `/staff/owners/:id/:action` | Admin (jurisdiction) | `review`, `approve`, `return`, `reject`, `suspend`, `restore` (reasons required for negative transitions) |
+| GET `/staff/businesses/:id/documents/:docIndex` | Admin (jurisdiction) | View private owner authorization evidence (audit logged) |
+| GET `/staff/revisions` & POST `/staff/revisions/:revId/:act` | Police / Admin | `review`/`approve`/`return`/`reject` (Police), `publish` (Admin) |
+| GET `/staff/geography` & POST `/staff/geography/init-vidarbha` | Staff / Region Admin | Query & initialize 11 districts and 126 talukas |
+| GET / POST / PATCH `/staff/assignments` | Admin / Survey Officer | Assign and update district, taluka, area, and inspection tasks |
+| GET `/staff/analytics` | Admin (jurisdiction) | Regional analytics with `division`, `district`, `taluka`, `ownershipType`, `from`, `to` filters |

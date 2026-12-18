@@ -17,10 +17,10 @@ npm install
 npm test
 npm run check
 npm run build
-npm run migrate:v4
+npm run migrate:vidarbha
 ```
 
-`migrate:v4` is non-destructive and initializes the existing models/indexes and fills missing derived parking code and area fields. The hosted function deliberately does not run migrations or rebuild all indexes on every cold start. Run the migration once locally against the target database, even if you already ran it in V4 (safe to re-run). For a fresh database only, seed the first admin locally using the README instructions. Never seed demo records into production to simulate officially verified parking. Production excludes all demo parking.
+`migrate:vidarbha` is non-destructive and idempotent (also supports `--dry-run`). It initializes the 11 Vidarbha districts and 126 talukas in `adminGeographies`, ensures indexes, preserves all existing users/hashes/parking/media/QR codes/history, scopes existing `NMC_ADMIN` accounts to `Nagpur` district rather than expanding them region-wide, and backfills reliable geographical metadata. Run `npm run init:vidarbha` to refresh administrative geography metadata standalone. The hosted function deliberately does not run migrations or rebuild all indexes on every cold start. Run the migration once locally against the target database, even if you already ran it in V4 (safe to re-run). For a fresh database only, seed the first admin locally using the README instructions. Never seed demo records into production to simulate officially verified parking. Production excludes all demo parking.
 
 The function creates an additional `deploymentRateLimits` collection with a TTL index on `expiresAt` to coordinate rate limiting and geocoding across instances. The Atlas application user needs read/write and index creation rights on the `parklane` database, not Atlas administrative access. No existing collection or document is deleted. Counters store HMAC-hashed identifiers instead of raw IP addresses; expired counters and place-search cache entries are automatically removed by MongoDB TTL cleanup. Place-search cache results are not associated with individual users.
 
@@ -71,8 +71,10 @@ If a repository already exists, use your existing remote and branch; do not rein
 | `CLOUDINARY_CLOUD_NAME` | Existing Cloudinary cloud name |
 | `CLOUDINARY_API_KEY` | Existing Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | Existing Cloudinary API secret |
+| `GEOCODER_PROVIDER` | `local`, `geoapify`, `locationiq`, or `photon` (never public Nominatim for autocomplete) |
+| `GEOCODER_API_KEY` | Provider API key when using `geoapify` or `locationiq` |
 | `GEOCODER_CONTACT` | Real contact email |
-| `GEOCODER_BASE_URL` | `https://nominatim.openstreetmap.org` or compatible provider |
+| `GEOCODER_BASE_URL` | Optional custom endpoint for `photon` or explicit `/geocode` |
 | `ORS_API_KEY` | Optional; existing openrouteservice key for drive/walk preview |
 | `VITE_API_BASE_URL` | `/api/v1` |
 | `VITE_PUBLIC_URL` | Same stable HTTPS domain used for `WEB_ORIGIN` |

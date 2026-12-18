@@ -18,6 +18,8 @@
     "seed:demo": "npm run seed:demo -w @parklane/api",
     "setup:env": "node scripts/setup-env.mjs",
     "migrate:v4": "npm run migrate:v4 -w @parklane/api",
+    "init:vidarbha": "npm run init:vidarbha -w @parklane/api",
+    "migrate:vidarbha": "npm run migrate:vidarbha -w @parklane/api",
     "smoke:vercel": "node scripts/smoke-vercel.mjs"
   },
   "devDependencies": {

@@ -8,7 +8,9 @@
     "test": "node --test tests/*.test.js",
     "seed:admin": "node src/scripts/seed-admin.js",
     "seed:demo": "node src/scripts/seed-demo.js",
-    "migrate:v4": "node src/scripts/migrate-v4.js"
+    "migrate:v4": "node src/scripts/migrate-v4.js",
+    "init:vidarbha": "node src/scripts/init-vidarbha.js",
+    "migrate:vidarbha": "node src/scripts/migrate-vidarbha.js"
   },
   "dependencies": {
     "argon2": "^0.41.1",

@@ -8,7 +8,7 @@ export function ensureStorage() {
     if (!config.cloudName || !config.cloudKey || !config.cloudSecret || !/^[a-zA-Z0-9_-]+$/.test(config.cloudName)) fail(503, 'STORAGE_NOT_CONFIGURED', 'Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in apps/api/.env');
     cloudinary.config({ cloud_name: config.cloudName, api_key: config.cloudKey, api_secret: config.cloudSecret, secure: true });
 }
-export const validKey = key => typeof key === 'string' && /^parklane\/(?:parking|reports)\/[a-f0-9]{24}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/.test(key);
+export const validKey = key => typeof key === 'string' && /^parklane\/(?:parking|reports|owners|businesses)\/[a-f0-9]{24}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/.test(key);
 function checkKey(key) { if (!validKey(key)) fail(422, 'LEGACY_MEDIA', 'This asset is not stored in Cloudinary. Re-upload the original image in a draft.'); }
 export async function processUpload(m, bytes, mime, key) {
     ensureStorage(); checkKey(key); checkInput(bytes.length, m, mime);
