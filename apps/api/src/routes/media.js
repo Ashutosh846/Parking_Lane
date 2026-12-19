@@ -22,6 +22,7 @@ const fileSchema = z.object({
     kind: z.enum(['PHOTO', 'PANORAMA_360']),
     category: z.enum(['GENERAL', 'ENTRANCE', 'BOUNDARY', 'SIGNBOARD']).optional(),
     description: z.string().trim().max(250).optional(),
+    capturedAt: z.string().datetime().refine(v => Date.parse(v) <= Date.now() + 300000, 'Capture time cannot be in the future').optional(),
     mimeType: z.enum(allowedMime),
     sizeBytes: z.number().int().positive()
 }).strict();
@@ -33,6 +34,7 @@ const clean = m => ({
     category: m.category || 'GENERAL',
     description: m.description || '',
     status: m.status,
+    capturedAt: m.capturedAt, uploadedAt: m.uploadedAt, createdAt: m.createdAt,
     mimeType: m.mimeType,
     sizeBytes: m.sizeBytes,
     storageProvider: m.storageProvider || 'legacy',
@@ -82,6 +84,7 @@ export function attachMediaRoutes(router, { editorRoles, viewerRoles }) {
                 kind: b.kind,
                 category: b.category || 'GENERAL',
                 description: b.description,
+                capturedAt: b.capturedAt,
                 mimeType: b.mimeType,
                 sizeBytes: b.sizeBytes
             }], { session: s });
@@ -121,7 +124,7 @@ export function attachMediaRoutes(router, { editorRoles, viewerRoles }) {
                 await checkParkingAreaIfPresent(req, current, s);
                 const updated = must(await Media.findOneAndUpdate(
                     { _id: m._id, parkingId: current._id, status: { $in: ['PENDING', 'FAILED'] }, objectKey: m.objectKey },
-                    { $set: { ...processed, status: 'READY' } },
+                    { $set: { ...processed, status: 'READY', uploadedAt: new Date() } },
                     { new: true, session: s }
                 ));
                 const n = await updateRecord(req, current, {}, s);

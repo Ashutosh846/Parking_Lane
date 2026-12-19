@@ -175,6 +175,12 @@ export const ownerRegistrationSchema = z.object({
     declarationAccepted: z.literal(true, { errorMap: () => ({ message: 'Confirm ownership or operating authorization declaration' }) })
 }).strict();
 
+// An administrator provisions the account; the owner can confirm their own declaration later.
+export const adminOwnerInput = ownerRegistrationSchema.omit({ password: true, division: true, declarationAccepted: true }).extend({
+    temporaryPassword: password,
+    authorizationConfirmed: z.literal(true)
+}).strict();
+
 export const businessInputSchema = z.object({
     name: text.min(2).max(150),
     category: z.enum(businessCategories),

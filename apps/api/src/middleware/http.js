@@ -17,6 +17,11 @@ else if (['CastError', 'ValidationError'].includes(e.name)) {
     status = 422;
     code = 'VALIDATION_ERROR';
 }
+else if (e instanceof AppError && code.startsWith('ROUTING_')) {
+    // Routing errors are constructed from fixed messages and numeric provider
+    // diagnostics. Do not log raw upstream responses or request coordinates.
+    console.warn(req.requestId, code, e.fields);
+}
 else if (status >= 500 && !(e instanceof AppError && code.startsWith('STORAGE_'))) {
     console.error(req.requestId, e);
     message = 'Service error';

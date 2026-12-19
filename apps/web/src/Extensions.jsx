@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useParams, Navigate } from 'react-router-dom';
 import { get, api, send, qs } from './api';
 import { Title, Field, State, useLoad, ErrorNote, PageNav, Status, fmtDate, VIDARBHA_DISTRICTS } from './ui';
+import { useGps } from './use-gps';
 import { MapView } from './Map';
 
 const categories = ['INCORRECT_INFORMATION', 'BLOCKED_ENTRANCE', 'CONSTRUCTION', 'UNAUTHORIZED_CHARGES', 'UNSAFE', 'INCORRECT_TIMINGS', 'INCORRECT_BOUNDARIES', 'NO_LONGER_PERMITTED', 'DAMAGED_SIGN', 'SUGGEST_LOCATION'];
@@ -14,6 +15,7 @@ export function ReportForm({ parkingId }) {
     const [contact, setContact] = useState('');
     const [consent, setConsent] = useState(false);
     const [gps, setGps] = useState(null);
+    const location = useGps();
     const [website, setWebsite] = useState('');
     const [file, setFile] = useState(null);
     const [uploadError, setUploadError] = useState(null);
@@ -67,7 +69,9 @@ export function ReportForm({ parkingId }) {
                 <form className="form-stack mt-3" onSubmit={submit}>
                     <Field label="Category"><select value={category} onChange={e => setCategory(e.target.value)}>{(parkingId ? categories : ['SUGGEST_LOCATION']).map(c => <option key={c} value={c}>{label(c)}</option>)}</select></Field>
                     <Field label="Description"><textarea minLength={15} maxLength={1500} required value={description} onChange={e => setDescription(e.target.value)} /></Field>
-                    <button type="button" className="secondary" onClick={() => navigator.geolocation?.getCurrentPosition(p => setGps({ type: 'Point', coordinates: [p.coords.longitude, p.coords.latitude] }), () => setError(Error('Location unavailable')))}>{gps ? 'GPS attached' : 'Attach GPS (optional)'}</button>
+                    <button type="button" className="secondary" disabled={location.busy} onClick={() => location.locate(p => setGps({ type: 'Point', coordinates: [p.coords.longitude, p.coords.latitude] }))}>{location.busy ? 'Locating…' : gps ? 'Refresh attached GPS' : 'Attach GPS (optional)'}</button>
+                    <ErrorNote error={location.error} />
+                    {gps && <button type='button' className='secondary' onClick={() => setGps(null)}>Remove attached GPS</button>}
                     <Field label="Photo evidence (optional, up to 2 MB)"><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files[0] || null)} /></Field>
                     <Field label="Contact (optional)"><input value={contact} maxLength={150} onChange={e => setContact(e.target.value)} /></Field>
                     <label className="check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I consent to use of my contact details for this report.</label>
@@ -160,7 +164,7 @@ function Bars({ title, rows = [], field = 'count' }) {
 }
 
 export function Analytics() {
-    const [f, setF] = useState({ division: '', district: '', taluka: '', ward: '', locality: '', ownershipType: '', vehicle: '', from: '', to: '' });
+    const [f, setF] = useState({ division: '', district: '', taluka: '', locality: '', vehicle: '', from: '', to: '' });
     const change = (k, v) => setF(x => ({ ...x, [k]: v }));
     const s = useLoad(() => get('/staff/analytics?' + qs({
         ...f,
@@ -193,7 +197,6 @@ export function Analytics() {
                 <Field label="Division"><select value={f.division} onChange={e => change('division', e.target.value)}><option value="">All</option><option>Nagpur</option><option>Amravati</option></select></Field>
                 <Field label="District"><select value={f.district} onChange={e => change('district', e.target.value)}><option value="">All districts</option>{VIDARBHA_DISTRICTS.map(d => <option key={d.code} value={d.name}>{d.name}</option>)}</select></Field>
                 <Field label="Taluka"><input value={f.taluka} onChange={e => change('taluka', e.target.value)} /></Field>
-                <Field label="Ownership"><select value={f.ownershipType} onChange={e => change('ownershipType', e.target.value)}><option value="">All</option><option value="GOVERNMENT">Government</option><option value="BUSINESS">Business</option></select></Field>
                 <Field label="Locality"><input value={f.locality} onChange={e => change('locality', e.target.value)} /></Field>
                 <Field label="Vehicle"><select value={f.vehicle} onChange={e => change('vehicle', e.target.value)}><option value="">All</option><option>CAR</option><option>BIKE</option></select></Field>
                 <Field label="From"><input type="date" value={f.from} onChange={e => change('from', e.target.value)} /></Field>

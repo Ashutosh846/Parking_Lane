@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { api, get, login, logout, mediaUrl, qs, send, setSessionData, uploadImage } from './api';
-import { useAuth } from './Auth';
+import { useAuth, Profile } from './Auth';
+import { useParkingSurvey, SurveyMeasurement } from './ParkingSurvey';
 import { MapEditor, MapView, PointPicker } from './Map';
 import { Panorama, ParkingInfo } from './Public';
+import { CaptureInput, CaptureDate, captureDatePayload } from './Capture';
 import { prepareImage } from './prepare-image';
 import { QRPanel } from './Extensions';
 import {
@@ -39,8 +41,8 @@ export function OwnerLogin() {
             <section className="login-visual">
                 <Brand />
                 <div>
-                    <h1>Business Parking.<br />Verified Across Vidarbha.</h1>
-                    <p>Register shops, malls, hospitals, hotels, and authorized private parking lots across all 11 Vidarbha districts.</p>
+                    <h1>Business parking</h1>
+                    <p>Register and manage your establishment’s parking.</p>
                 </div>
                 <p>ParkLane · Shop Owner Portal</p>
             </section>
@@ -214,6 +216,8 @@ export function OwnerLayout() {
         catch (e) { setError(e); }
     }
 
+    if (user.mustChangePassword) return <main className="public-detail"><Profile loginPath="/owner/login" /><button className="secondary mt-3" onClick={exit}>Sign out</button><ErrorNote error={error} /></main>;
+
     return (
         <div className="staff-shell">
             <aside className={'sidebar ' + (open ? 'open' : '')}>
@@ -263,6 +267,7 @@ function OwnerDashboard() {
                                 Account verification status: <Status value={d.ownerStatus} />. You may create and edit drafts now; submitting for public verification becomes available once an administrator approves your business verification.
                             </div>
                         )}
+                        {d.businesses?.some(b => b.declarationAccepted === false) && <div className="notice mb-4">Confirm your authorization declaration under <Link className="underline" to="/owner/business">My Business</Link> before account activation.</div>}
                         <div className="stat-grid">
                             <div className="panel stat"><span>Total facilities</span><strong>{d.totalFacilities}</strong></div>
                             <div className="panel stat"><span>Drafts</span><strong>{d.counts.DRAFT || 0}</strong></div>
@@ -323,7 +328,7 @@ function OwnerBusiness() {
 
     return (
         <>
-            <Title title="My Businesses" subtitle="Registered commercial establishments and authorization proof" action={<button className="primary" onClick={() => setAdding(x => !x)}>{adding ? 'Cancel' : '+ Add Business'}</button>} />
+            <Title title="My Business" subtitle="Registered commercial establishments and authorization proof" action={<button className="primary" onClick={() => setAdding(x => !x)}>{adding ? 'Cancel' : '+ Add Business'}</button>} />
             <ErrorNote error={error} />
             {adding && (
                 <form className="panel form-stack mb-4" onSubmit={create}>
@@ -347,6 +352,12 @@ function OwnerBusiness() {
                                     <div><h2>{b.name}</h2><p className="muted">{statusLabel(b.category)} · {b.address} · {b.district}</p></div>
                                     <Status value={b.verificationStatus} />
                                 </div>
+                                {b.declarationAccepted === false && <div className="notice"><p>Confirm that you own this establishment or have permission to operate its parking.</p><button type="button" className="primary mt-2" disabled={busy} onClick={async () => {
+                                    if (!confirm('I confirm that I own this establishment or have operating authorization.')) return;
+                                    setBusy(true); setError(null);
+                                    try { await send('/owners/businesses/' + b._id + '/declaration', 'POST', { accepted: true }); state.reload(); toast('Declaration recorded', 'success'); }
+                                    catch (err) { setError(err); } finally { setBusy(false); }
+                                }}>Confirm authorization</button></div>}
                                 {b.comments && <p className="notice">Reviewer note: {b.comments}</p>}
                                 <div>
                                     <h3>Authorization documents ({b.evidenceDocs?.length || 0}/6)</h3>
@@ -502,6 +513,13 @@ function OwnerWizardForm({ p, businesses }) {
     const change = (k, v) => set(s => ({ ...s, [k]: v }));
     const talukasState = useLoad(() => f.district ? get('/public/talukas?' + qs({ district: f.district })) : Promise.resolve([]), [f.district]);
     const distCenter = VIDARBHA_DISTRICTS.find(d => d.name === f.district)?.center;
+    const survey = useParkingSurvey(f, set);
+    function next() {
+        if (step===0 && (!survey.measurement.area || !f.entrance)) {
+            setError(Error('Draw the parking boundary and set its entrance before continuing.')); return;
+        }
+        setError(null); setStep(x=>Math.min(6,x+1));
+    }
 
     function buildPayload() {
         const dist = VIDARBHA_DISTRICTS.find(d => d.name === f.district);
@@ -567,14 +585,14 @@ function OwnerWizardForm({ p, businesses }) {
                 const selected = await prepareImage(item.file, item.kind);
                 const init = await send(`/owners/parking/${result._id}/media`, 'POST', {
                     version: curVer, kind: item.kind, category: item.category, description: item.description,
-                    mimeType: selected.type, sizeBytes: selected.size
+                    mimeType: selected.type, sizeBytes: selected.size, ...captureDatePayload(item.capturedAt)
                 });
                 const comp = await uploadImage(`/owners/parking/${result._id}/media/${init.media._id}/complete`, selected, init.version);
                 curVer = comp.version;
             }
             if (submitAfter) {
                 await send(`/owners/parking/${result._id}/submit`, 'POST', { version: curVer });
-                toast('Parking submitted for Traffic Police verification!', 'success');
+                toast('Parking submitted for authority verification!', 'success');
             } else {
                 toast('Draft saved', 'success');
             }
@@ -587,20 +605,33 @@ function OwnerWizardForm({ p, businesses }) {
         }
     }
 
-    const steps = ['Business info', 'GIS geometry', 'Capacity', 'Fees & eligibility', 'Timings & rules', 'Media', 'Review & submit'];
+    const steps = ['Map & measurements', 'Business & location', 'Capacity', 'Fees & eligibility', 'Timings & rules', 'Media', 'Review & submit'];
 
     return (
-        <form className="form-stack survey-wizard" onSubmit={e => { e.preventDefault(); if (step < 6) setStep(x => x + 1); else save(false); }}>
+        <form className="form-stack survey-wizard" onSubmit={e => { e.preventDefault(); if (step < 6) next(); else save(false); }}>
             <div className="panel">
                 <div className="survey-steps">
-                    {steps.map((l, i) => <span key={l} className={i === step ? 'current' : i < step ? 'done' : ''} onClick={() => setStep(i)} style={{ cursor: 'pointer' }}>{i + 1}. {l}</span>)}
+                    {steps.map((l, i) => <span key={l} className={i === step ? 'current' : i < step ? 'done' : ''} onClick={() => { if(i < step) setStep(i); }} style={{ cursor: i < step ? 'pointer' : 'default' }}>{i + 1}. {l}</span>)}
                 </div>
                 <progress value={step + 1} max="7" aria-label="Registration progress" />
             </div>
             <ErrorNote error={error} />
 
-            <section className="panel" hidden={step !== 0}>
-                <h2>1. Business &amp; location information</h2>
+            {step === 0 && <section className="panel">
+                <h2>Draw parking &amp; measure area</h2>
+                <p className="muted mb-3">Use My location or pan to the parking site. Draw the parking boundary, then mark the entrance.</p>
+                <MapEditor boundary={f.boundary} entrance={f.entrance} exit={f.exit} initialCenter={distCenter} onChange={survey.changeGeometry} />
+                <SurveyMeasurement survey={survey} />
+                <div className="form-grid mt-3">
+                    <Field label="Access road width (m)"><input type="number" min="0.1" step="0.1" value={f.roadWidthMeters} onChange={e => change('roadWidthMeters', e.target.value)} /></Field>
+                    <Field label="Usable parking width (m)"><input type="number" min="0.1" step="0.1" value={f.usableWidthMeters} onChange={e => change('usableWidthMeters', e.target.value)} /></Field>
+                </div>
+                <label className="check"><input type="checkbox" checked={f.roadAccessConfirmed} onChange={e => change('roadAccessConfirmed', e.target.checked)} /> Road accessibility to entrance verified.</label>
+            </section>}
+
+            <section className="panel" hidden={step !== 1}>
+                <h2>Business &amp; location information</h2>
+                {survey.status && <p className="notice mb-3">{survey.status.message} Confirm the detected address.</p>}
                 <div className="form-grid">
                     <Field label="Associated Business *">
                         <select value={f.businessId} onChange={e => change('businessId', e.target.value)}>
@@ -628,16 +659,6 @@ function OwnerWizardForm({ p, businesses }) {
                 <Field label="Full address *"><input value={f.address} onChange={e => change('address', e.target.value)} /></Field>
                 <Field label="Facility description"><textarea value={f.description} onChange={e => change('description', e.target.value)} /></Field>
                 <label className="check mt-2"><input type="checkbox" checked={f.authorizationDeclaration} onChange={e => change('authorizationDeclaration', e.target.checked)} /> I confirm legal authority to operate parking on this private/authorized property (no public road encroachment).</label>
-            </section>
-
-            <section className="panel" hidden={step !== 1}>
-                <h2>2. Geographical boundaries &amp; entrance</h2>
-                <MapEditor key={f.district} boundary={f.boundary} entrance={f.entrance} exit={f.exit} initialCenter={distCenter} onChange={v => set(s => ({ ...s, ...v }))} />
-                <div className="form-grid mt-3">
-                    <Field label="Access road width (m)"><input type="number" min="0.1" step="0.1" value={f.roadWidthMeters} onChange={e => change('roadWidthMeters', e.target.value)} /></Field>
-                    <Field label="Usable parking width (m)"><input type="number" min="0.1" step="0.1" value={f.usableWidthMeters} onChange={e => change('usableWidthMeters', e.target.value)} /></Field>
-                </div>
-                <label className="check"><input type="checkbox" checked={f.roadAccessConfirmed} onChange={e => change('roadAccessConfirmed', e.target.checked)} /> Road accessibility to entrance verified.</label>
             </section>
 
             <section className="panel" hidden={step !== 2}>
@@ -724,29 +745,14 @@ function OwnerWizardForm({ p, businesses }) {
             <section className="panel" hidden={step !== 5}>
                 <h2>6. Photographs &amp; 360° panoramas</h2>
                 <p className="muted mb-2">Attach entrance, boundary, or signboard photographs (JPEG/PNG/WebP). You can also add/replace images anytime while in draft.</p>
-                <div className="toolbar">
-                    <button type="button" className="secondary" onClick={() => {
-                        const input = document.createElement('input');
-                        input.type = 'file';
-                        input.accept = 'image/jpeg,image/png,image/webp';
-                        input.onchange = () => {
-                            if (input.files[0]) setPendingMedia(m => [...m, { file: input.files[0], kind: 'PHOTO', category: 'ENTRANCE', description: '' }]);
-                        };
-                        input.click();
-                    }}>+ Queue photo</button>
-                    <button type="button" className="secondary" onClick={() => {
-                        const input = document.createElement('input');
-                        input.type = 'file';
-                        input.accept = 'image/jpeg,image/png,image/webp';
-                        input.onchange = () => {
-                            if (input.files[0]) setPendingMedia(m => [...m, { file: input.files[0], kind: 'PANORAMA_360', category: 'GENERAL', description: '' }]);
-                        };
-                        input.click();
-                    }}>+ Queue 360° panorama</button>
+                <div className="media-grid">
+                    <div><h3>Standard photograph</h3><CaptureInput kind="PHOTO" queued onFile={file => setPendingMedia(m => [...m, { file, kind: 'PHOTO', category: 'ENTRANCE', description: '' }])} /></div>
+                    <div><h3>360° spherical photo</h3><CaptureInput kind="PANORAMA_360" queued onFile={file => setPendingMedia(m => [...m, { file, kind: 'PANORAMA_360', category: 'GENERAL', description: '' }])} /></div>
                 </div>
                 {pendingMedia.map((m, i) => (
                     <div className="panel mt-2 flex items-center justify-between gap-2 flex-wrap" key={i}>
                         <span><b>{m.kind}</b> · {m.file.name}</span>
+                        <CaptureDate value={m.capturedAt} onChange={capturedAt => setPendingMedia(list => list.map((x,j) => i === j ? { ...x, capturedAt } : x))} />
                         <select value={m.category} onChange={e => setPendingMedia(list => list.map((x, j) => i === j ? { ...x, category: e.target.value } : x))}>
                             <option value="ENTRANCE">Entrance</option>
                             <option value="BOUNDARY">Boundary</option>
@@ -765,6 +771,7 @@ function OwnerWizardForm({ p, businesses }) {
                     <div><span>Location</span><b>{[f.locality, f.taluka, f.district].filter(Boolean).join(', ')}</b></div>
                     <div><span>Eligibility</span><b>{statusLabel(f.eligibility)}</b></div>
                     <div><span>Capacity</span><b>{f.capacity || '—'} (Car: {f.car || '—'} / Bike: {f.bike || '—'})</b></div>
+                    <div><span>Measured parking area</span><b>{survey.measurement.area} m² · {survey.measurement.perimeter} m perimeter</b></div>
                     <div><span>Polygons / Entrance</span><b>{f.boundary?.coordinates?.length || 0} polygons / {f.entrance ? 'Set' : 'Not set'}</b></div>
                     <div><span>Queued Media</span><b>{pendingMedia.length} file(s)</b></div>
                 </div>
@@ -775,7 +782,7 @@ function OwnerWizardForm({ p, businesses }) {
                 <div className="flex gap-2 flex-wrap">
                     <button type="button" className="secondary" disabled={step === 0 || busy} onClick={() => setStep(x => x - 1)}>Back</button>
                     {step < 6 ? (
-                        <button type="button" className="primary" onClick={() => setStep(x => x + 1)}>Next</button>
+                        <button type="button" className="primary" onClick={next}>Next</button>
                     ) : (
                         <>
                             <button type="submit" className="secondary" disabled={busy}>{busy ? 'Saving…' : 'Save Draft'}</button>
@@ -791,6 +798,7 @@ function OwnerWizardForm({ p, businesses }) {
 function OwnerMedia({ p, reload }) {
     const [file, setFile] = useState(null), [kind, setKind] = useState('PHOTO'), [cat, setCat] = useState('ENTRANCE'), [desc, setDesc] = useState('');
     const [busy, setBusy] = useState(false), [error, setError] = useState(null);
+    const [capturedAt, setCapturedAt] = useState('');
     const ep = `/owners/parking/${p._id}/media`;
 
     async function upload(e) {
@@ -800,10 +808,10 @@ function OwnerMedia({ p, reload }) {
         setError(null);
         try {
             const selected = await prepareImage(file, kind);
-            const init = await send(ep, 'POST', { version: p.version, kind, category: cat, description: desc, mimeType: selected.type, sizeBytes: selected.size });
+            const init = await send(ep, 'POST', { version: p.version, kind, category: cat, description: desc, mimeType: selected.type, sizeBytes: selected.size, ...captureDatePayload(capturedAt) });
             await uploadImage(`${ep}/${init.media._id}/complete`, selected, init.version);
             setFile(null);
-            setDesc('');
+            setDesc(''); setCapturedAt('');
             reload();
         } catch (err) { setError(err); }
         finally { setBusy(false); }
@@ -815,10 +823,11 @@ function OwnerMedia({ p, reload }) {
             <ErrorNote error={error} />
             {p.canEdit && (
                 <form className="toolbar mt-2" onSubmit={upload}>
-                    <Field label="Type"><select value={kind} onChange={e => setKind(e.target.value)}><option value="PHOTO">Photo</option><option value="PANORAMA_360">360° panorama</option></select></Field>
+                    <Field label="Type"><select value={kind} onChange={e => { setKind(e.target.value); setFile(null); }}><option value="PHOTO">Photo</option><option value="PANORAMA_360">360° panorama</option></select></Field>
                     <Field label="Category"><select value={cat} onChange={e => setCat(e.target.value)}><option value="ENTRANCE">Entrance</option><option value="BOUNDARY">Boundary</option><option value="SIGNBOARD">Signboard</option><option value="GENERAL">General</option></select></Field>
                     <Field label="Description"><input value={desc} onChange={e => setDesc(e.target.value)} placeholder="Optional caption" /></Field>
-                    <Field label="Image"><input type="file" accept="image/jpeg,image/png,image/webp" required onChange={e => setFile(e.target.files[0])} /></Field>
+                    <CaptureInput kind={kind} file={file} onFile={setFile} />
+                    <CaptureDate value={capturedAt} onChange={setCapturedAt} />
                     <button className="primary" disabled={busy || !file}>{busy ? 'Uploading…' : 'Upload'}</button>
                 </form>
             )}
@@ -885,7 +894,7 @@ function OwnerParkingDetail() {
 
                         {p.canEdit && (
                             <section className="panel mt-4">
-                                <h2>Submit for Traffic Police Verification</h2>
+                                <h2>Submit for Authority Verification</h2>
                                 <button className="primary mt-2" disabled={busy} onClick={() => run(() => send(`/owners/parking/${p._id}/submit`, 'POST', { version: p.version }), 'Submitted for verification')}>
                                     {busy ? 'Submitting…' : 'Submit Application'}
                                 </button>

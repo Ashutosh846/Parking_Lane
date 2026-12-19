@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { currentLocationDirectionsUrl } from './navigation';
 
 export const R = { A: 'NMC_ADMIN', T: 'TRAFFIC_POLICE', S: 'SURVEY_OFFICER', O: 'SHOP_OWNER' };
 export const statuses = ['DRAFT', 'SUBMITTED', 'APPROVED', 'PUBLISHED', 'INACTIVE', 'UNDER_REVIEW', 'RETURNED', 'REJECTED', 'SUSPENDED', 'DEACTIVATED'];
@@ -34,7 +35,7 @@ export const statusLabel = s => {
 };
 
 export const fmtDate = d => d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—';
-export const navUrl = p => p.entrance ? `https://www.google.com/maps/dir/?api=1&destination=${p.entrance.coordinates[1]},${p.entrance.coordinates[0]}` : null;
+export const navUrl = (p, mode = 'drive') => currentLocationDirectionsUrl(p?.entrance?.coordinates, mode);
 
 export function useLoad(load, deps = []) {
     const [state, set] = useState({ loading: true, data: null, error: null });

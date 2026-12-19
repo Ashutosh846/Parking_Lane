@@ -1,3 +1,4 @@
+import { districtLocation, normalizeReverse } from '../services/reverse-location.js';
 import { sharedGeocode } from '../services/shared-geocode.js';
 import { permissionAt, recommend, publicCode, configuredWeights, effectiveEligibility, isEligibleForQuery } from '../services/regulations.js';
 import { logSearch } from './extensions.js';
@@ -14,12 +15,12 @@ import { viewUrl, authorizeMedia } from '../services/media-access.js';
 import { suggestPlaces } from '../services/geocoder.js';
 import {
     VIDARBHA_DIVISIONS, getDistricts, getTalukasForDistrict,
-    getVidarbhaMultiPolygon, getDatasetMeta, isInsideVidarbha, resolveDistrict
+    getVidarbhaMultiPolygon, getDatasetMeta, isInsideVidarbha, resolveDistrict, findDistrictForPoint
 } from '../services/vidarbha.js';
 
 export const publicRoutes = Router();
 
-const fields = 'name lane landmark address division district taluka city ward locality ownershipType ownerId businessId eligibility category description contactPhone customerConditions maxVehicleDimensions vehicleTypes capacity fee timing restrictions entrance boundary isDemo status safetyFlag approvedAt parkingCode exit areaSqMeters roadWidthMeters usableWidthMeters maxDurationMinutes specialSchedules temporaryRestrictions ownerClosure roadAccessConfirmed';
+const fields = 'name lane landmark address division district taluka city ward locality ownershipType ownerId businessId eligibility category description contactPhone customerConditions maxVehicleDimensions vehicleTypes capacity fee timing restrictions entrance boundary isDemo status safetyFlag approvedAt surveyDate publishedAt parkingCode exit areaSqMeters roadWidthMeters usableWidthMeters maxDurationMinutes specialSchedules temporaryRestrictions ownerClosure roadAccessConfirmed';
 const projection = Object.fromEntries(fields.split(' ').map(k => [k, 1]));
 
 const cleanPublic = p => {
@@ -242,7 +243,7 @@ publicRoutes.get('/parking/:id', wrap(async (req, res) => {
         ...cleanPublic(item),
         permission: permissionAt(item),
         parkingCode: item.parkingCode || publicCode(item._id, resolveDistrict(item.district)?.code || 'NGP'),
-        media: m.map(x => ({ _id: x._id, kind: x.kind, category: x.category, description: x.description, hotspots: x.hotspots || [], url: viewUrl(x) })).filter(x => x.url)
+        media: m.map(x => ({ _id: x._id, kind: x.kind, category: x.category, description: x.description, capturedAt: x.capturedAt, uploadedAt: x.uploadedAt, createdAt: x.createdAt, hotspots: x.hotspots || [], url: viewUrl(x) })).filter(x => x.url)
     });
 }));
 
@@ -276,11 +277,11 @@ async function fetchGeocode(q) {
         .filter(x => isInsideVidarbha(x.lat, x.lng));
 }
 
-async function geocode(q) {
+async function cachedGeocode(q, lookup) {
     if (config.serverless) {
         if (!config.contact || config.contact.startsWith('replace-'))
             fail(503, 'GEOCODER_NOT_CONFIGURED', 'Set GEOCODER_CONTACT to a real contact address; use GPS or map selection meanwhile');
-        return sharedGeocode(q, fetchGeocode);
+        return sharedGeocode(q, lookup);
     }
     const key = q.toLowerCase(), hit = cache.get(key);
     if (hit && Date.now() - hit.time < 86400000) return hit.data;
@@ -289,7 +290,7 @@ async function geocode(q) {
         if (again && Date.now() - again.time < 86400000) return again.data;
         await new Promise(r => setTimeout(r, Math.max(0, 1100 - (Date.now() - last))));
         last = Date.now();
-        const data = await fetchGeocode(q);
+        const data = await lookup(q);
         if (cache.size >= 500) cache.delete(cache.keys().next().value);
         cache.set(key, { time: Date.now(), data });
         return data;
@@ -300,7 +301,36 @@ async function geocode(q) {
 
 publicRoutes.get('/geocode', rateLimit({ handler: limitHandler, windowMs: 60000, limit: 10 }), wrap(async (req, res) => {
     const { q } = parse(z.object({ q: z.string().trim().min(2).max(120) }).strict(), req.query);
-    ok(res, await geocode(q));
+    ok(res, await cachedGeocode('forward:v1:' + q, () => fetchGeocode(q)));
+}));
+
+// Explicit parking drawing requests only. Use the same cache and provider pacing as forward geocoding.
+publicRoutes.get('/location-details', rateLimit({ handler: limitHandler, windowMs: 60000, limit: 10 }), wrap(async (req, res) => {
+    const { lat, lng } = parse(z.object({
+        lat: z.coerce.number().finite().min(-90).max(90),
+        lng: z.coerce.number().finite().min(-180).max(180)
+    }).strict(), req.query);
+    if (!isInsideVidarbha(lat,lng)) fail(422,'OUTSIDE_VIDARBHA','Draw the parking within the Vidarbha region');
+    const local = districtLocation(lat,lng);
+    if (!config.contact || /^(replace-|your-real-contact|your-contact@example\.com)/i.test(config.contact)) {
+        return ok(res,{ source:'local', details:local, message:'District detected where boundary data is available. Configure GEOCODER_CONTACT for street-address lookup, or complete address fields manually.' });
+    }
+    try {
+        const key = 'reverse:v1:' + lat.toFixed(5) + ',' + lng.toFixed(5);
+        const response = await cachedGeocode(key, async () => {
+            const url = new URL(config.geocoder.replace(/\/$/, '') + '/reverse');
+            url.search = new URLSearchParams({lat: lat.toFixed(5), lon: lng.toFixed(5), format:'jsonv2', addressdetails:'1', zoom:'18', 'accept-language':'en'});
+            const r = await fetch(url,{headers:{'User-Agent': 'ParkLane/2.0 (' + config.contact + ')'},signal:AbortSignal.timeout(9000)});
+            if (!r.ok) throw Error('Reverse geocoder unavailable');
+            return await r.json();
+        });
+        if (!response?.display_name || response.error) return ok(res,{source:'local',details:local,message:'No mapped street address found. Enter missing details manually.'});
+        const details=normalizeReverse(lat,lng,response);
+        if (!details.address) return ok(res,{source:'local',details:local,message:'No matching street address found. Enter missing details manually.'});
+        return ok(res,{source:'osm',details});
+    } catch {
+        return ok(res,{source:'local',details:local,message:'Street-address service unavailable. District filled when known; enter missing details or refresh later.'});
+    }
 }));
 
 // Short-lived app-level media tickets: recheck parking state and current staff/owner scope on every read.

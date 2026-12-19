@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { useGps } from './use-gps';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
@@ -13,6 +14,7 @@ export const CITY = VIDARBHA_CENTER;
 export const CITY_BBOX = VIDARBHA_BBOX;
 
 const exitIcon = L.divIcon({ className: 'entrance-icon exit-icon', html: 'X', iconSize: [29, 29], iconAnchor: [14, 14] });
+const validPoint = p => Array.isArray(p?.coordinates) && p.coordinates.length === 2 && p.coordinates.every(Number.isFinite) && Math.abs(p.coordinates[0]) <= 180 && Math.abs(p.coordinates[1]) <= 90;
 const palette = { green: '#10b981', blue: '#3b82f6', amber: '#f59e0b', red: '#ef4444', gray: '#64748b', purple: '#8b5cf6' };
 
 function zoneColor(p) {
@@ -30,7 +32,7 @@ const pointIcon = L.divIcon({ className: 'location-icon', html: '', iconSize: [1
 function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7) {
     const m = L.map(node, { center, zoom, minZoom: 6, maxZoom: 19, zoomControl: false, preferCanvas: true });
     L.control.zoom({ position: 'bottomright' }).addTo(m);
-    const street = L.tileLayer(import.meta.env.VITE_MAP_TILE_URL || 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    const street = L.tileLayer(import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 19,
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     });
@@ -44,7 +46,7 @@ function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7) {
     track(street).addTo(m);
     if (import.meta.env.VITE_SATELLITE_TILE_URL && import.meta.env.VITE_SATELLITE_ATTRIBUTION) {
         const sat = track(L.tileLayer(import.meta.env.VITE_SATELLITE_TILE_URL, { maxZoom: 19, attribution: import.meta.env.VITE_SATELLITE_ATTRIBUTION }));
-        L.control.layers({ 'Street map': street, 'Satellite': sat }, null, { position: 'bottomright' }).addTo(m);
+        L.control.layers({ 'Street map': street, 'Satellite': sat }, null, { position: 'topright', collapsed: false }).addTo(m);
     }
     return m;
 }
@@ -127,7 +129,7 @@ export function MapView({
         if (!g) return;
         g.clearLayers();
         const cluster = L.markerClusterGroup({ maxClusterRadius: 45, disableClusteringAtZoom: 18 });
-        if (records.some(p => p.entrance)) g.addLayer(cluster);
+        if (records.some(p => validPoint(p.entrance))) g.addLayer(cluster);
 
         if (demand?.length) {
             const max = Math.max(1, ...demand.map(x => x.count));
@@ -148,12 +150,14 @@ export function MapView({
 
         for (const p of records) {
             if (p.boundary) {
-                const layer = L.geoJSON(p.boundary, {
-                    style: { color: zoneColor(p), weight: p._id === selected ? 5 : 3, fillOpacity: p._id === selected ? .5 : .24 }
-                }).addTo(g);
-                layer.on('click', e => { L.DomEvent.stopPropagation(e.originalEvent); callbacks.current.onSelect?.(p); });
+                try {
+                    const layer = L.geoJSON(p.boundary, {
+                        style: { color: zoneColor(p), weight: p._id === selected ? 5 : 3, fillOpacity: p._id === selected ? .5 : .24 }
+                    }).addTo(g);
+                    layer.on('click', e => { L.DomEvent.stopPropagation(e.originalEvent); callbacks.current.onSelect?.(p); });
+                } catch { /* An invalid legacy boundary must not crash the whole map. */ }
             }
-            if (p.entrance) {
+            if (validPoint(p.entrance)) {
                 const [lng, lat] = p.entrance.coordinates;
                 const isBiz = p.ownershipType === 'BUSINESS';
                 const markerLabel = p.report ? '!' : isBiz ? 'B' : 'P';
@@ -170,21 +174,47 @@ export function MapView({
                 }).addTo(cluster);
                 m.on('click', () => callbacks.current.onSelect?.(p));
             }
-            if (p.exit && records.length === 1) {
+            if (validPoint(p.exit) && records.length === 1) {
                 L.marker([p.exit.coordinates[1], p.exit.coordinates[0]], { icon: exitIcon, title: 'Exit' }).addTo(g);
             }
         }
 
         if (routes) {
-            L.geoJSON(routes.drive.geometry, { style: { color: '#2563eb', weight: 5 } }).addTo(g);
-            L.geoJSON(routes.walk.geometry, { style: { color: '#0d9488', weight: 4, dashArray: '7 7' } }).addTo(g);
-            if (origin) L.marker([origin.lat, origin.lng], { icon: pointIcon, title: 'Current location' }).addTo(g);
-            if (g.getBounds().isValid()) map.current.fitBounds(g.getBounds(), { padding: [30, 30], maxZoom: 17 });
+            const routeBounds = L.latLngBounds([]);
+            const routeLayers = [
+                [routes.drive, { color: '#2563eb', weight: 5 }],
+                [routes.approachWalk, { color: '#2563eb', weight: 5, dashArray: '7 7' }],
+                [routes.walk, { color: '#0d9488', weight: 4, dashArray: '7 7' }]
+            ];
+            for (const [leg, style] of routeLayers) {
+                if (leg?.geometry?.type !== 'LineString') continue;
+                L.geoJSON(leg.geometry, { style }).addTo(g);
+                for (const coordinates of leg.geometry.coordinates) {
+                    if (validPoint({ coordinates })) routeBounds.extend([coordinates[1], coordinates[0]]);
+                }
+            }
+            if (origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lng)) {
+                routeBounds.extend([origin.lat, origin.lng]);
+
+            }
+            if (validPoint(routes.entrance)) routeBounds.extend([routes.entrance.coordinates[1], routes.entrance.coordinates[0]]);
+            if (routeBounds.isValid()) map.current.fitBounds(routeBounds, { padding: [30, 30], maxZoom: 17 });
         }
 
-        if (target) {
-            L.marker([target.lat, target.lng], { icon: pointIcon, title: 'Search location', interactive: false }).addTo(g);
-            if (radius) L.circle([target.lat, target.lng], { radius, color: '#2563eb', weight: 2, dashArray: '6 6', fillOpacity: .06, interactive: false }).addTo(g);
+        if (origin && validPoint({ coordinates: [origin.lng, origin.lat] })) {
+            const latLng = [origin.lat, origin.lng];
+            if (target?.source !== 'gps') L.marker(latLng, { icon: pointIcon, title: 'Browser GPS location' }).addTo(g);
+            if (Number.isFinite(origin.accuracy) && origin.accuracy > 0) L.circle(latLng, {
+                radius: origin.accuracy, color: '#2563eb', weight: 1, fillOpacity: .10, interactive: false
+            }).addTo(g);
+        }
+
+        if (target?.lat != null && target?.lng != null) {
+            const lat = Number(target.lat), lng = Number(target.lng), meters = Number(radius);
+            if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                L.marker([lat, lng], { icon: pointIcon, title: target.source === 'gps' ? 'Browser GPS location' : 'Search location', interactive: false }).addTo(g);
+                if (Number.isFinite(meters) && meters > 0) L.circle([lat, lng], { radius: meters, color: '#2563eb', weight: 2, dashArray: '6 6', fillOpacity: .06, interactive: false }).addTo(g);
+            }
         }
 
         if (fit && g.getLayers().length && g.getBounds().isValid()) {
@@ -193,15 +223,30 @@ export function MapView({
     }, [records, target, radius, selected, fit, routes, origin, demand]);
 
     useEffect(() => {
-        if (target && map.current) {
-            const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-            map.current.fitBounds(L.circle([target.lat, target.lng], { radius: radius || 250 }).getBounds(), { maxZoom: 17, padding: [25, 25], animate: !reduced });
-        }
+        if (!map.current || !target) return;
+
+        const lat = Number(target.lat);
+        const lng = Number(target.lng);
+        if (target.lat == null || target.lng == null || !Number.isFinite(lat) ||
+            !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+
+        const meters = Number(radius);
+        const searchRadius = Number.isFinite(meters) && meters > 0 ? meters : 250;
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        // A detached L.circle cannot calculate its bounds: it has no internal map.
+        // LatLng.toBounds works directly in geographic coordinates, without a layer.
+        const bounds = L.latLng(lat, lng).toBounds(2 * searchRadius);
+        map.current.fitBounds(bounds, {
+            maxZoom: 17,
+            padding: [25, 25],
+            animate: !reduced
+        });
     }, [target?.lat, target?.lng, radius]);
 
     useEffect(() => {
         const p = records.find(x => x._id === selected);
-        if (p?.entrance && !routes && map.current) {
+        if (validPoint(p?.entrance) && !routes && map.current) {
             const [lng, lat] = p.entrance.coordinates;
             map.current.panTo([lat, lng], { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
         }
@@ -231,9 +276,37 @@ export function MapView({
     );
 }
 
+export function ParkingMapPreview({ p }) {
+    const node = useRef();
+    const [failed, setFailed] = useState(false);
+    const satellite = Boolean(import.meta.env.VITE_SATELLITE_TILE_URL && import.meta.env.VITE_SATELLITE_ATTRIBUTION);
+    useEffect(() => {
+        setFailed(false);
+        const m = L.map(node.current, { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, touchZoom: false, keyboard: false, attributionControl: true });
+        let layer;
+        const street = () => L.tileLayer(import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' });
+        if (satellite) {
+            layer = L.tileLayer(import.meta.env.VITE_SATELLITE_TILE_URL, { maxZoom: 19, attribution: import.meta.env.VITE_SATELLITE_ATTRIBUTION });
+            layer.once('tileerror', () => { m.removeLayer(layer); street().addTo(m); setFailed(true); });
+        } else layer = street();
+        layer.addTo(m);
+        const g = L.featureGroup().addTo(m);
+        if (p.boundary) { try { L.geoJSON(p.boundary, { style: { color: '#14b8a6', weight: 3, fillOpacity: .3 } }).addTo(g); } catch { /* legacy geometry: show valid entrance instead */ } }
+        if (validPoint(p.entrance)) L.marker([p.entrance.coordinates[1], p.entrance.coordinates[0]], { icon: entranceIcon }).addTo(g);
+        if (g.getBounds().isValid()) m.fitBounds(g.getBounds(), { maxZoom: 18, padding: [20,20] });
+        else m.setView(VIDARBHA_CENTER, 7);
+        const obs = new ResizeObserver(() => m.invalidateSize());
+        obs.observe(node.current);
+        return () => { obs.disconnect(); m.remove(); };
+    }, [p._id, p.boundary, p.entrance, satellite]);
+    return <figure className="parking-map-preview"><div ref={node} aria-label="Mapped parking area" /><figcaption>{satellite && !failed ? 'Satellite imagery · mapped parking boundary' : 'Street map · mapped parking boundary (satellite unavailable)'}</figcaption></figure>;
+}
+
 export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false, areaBoundary, initialCenter }) {
-    const node = useRef(), map = useRef(), tools = useRef(), callback = useRef(onChange), placingRef = useRef('');
+    const node = useRef(), map = useRef(), tools = useRef(), callback = useRef(onChange), placingRef = useRef(''), gpsLayer = useRef(), areaLayer = useRef();
     callback.current = onChange;
+    const gps = useGps();
+    const [gpsInfo, setGpsInfo] = useState(null);
     const [placing, setPlacing] = useState(''), [full, setFull] = useState(false), [tile, setTile] = useState('loading'), [historyState, setHistory] = useState([false, false]);
 
     useEffect(() => {
@@ -289,7 +362,7 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
         index = 0;
         sync();
 
-        if (areaBoundary) L.geoJSON(areaBoundary, { pmIgnore: true, interactive: false, style: { color: '#64748b', dashArray: '5 5', fillOpacity: .03 } }).addTo(m);
+        L.control.scale({imperial:false, position:'bottomleft'}).addTo(m);
         if (g.getBounds().isValid()) m.fitBounds(g.getBounds(), { maxZoom: 18, padding: [30, 30] });
         else if (entrance) m.setView([entrance.coordinates[1], entrance.coordinates[0]], 17);
 
@@ -327,8 +400,15 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
         };
         const obs = new ResizeObserver(() => m.invalidateSize({ pan: false }));
         obs.observe(node.current);
-        return () => { obs.disconnect(); m.remove(); };
+        return () => { obs.disconnect(); m.remove(); map.current = null; gpsLayer.current = null; areaLayer.current = null; };
     }, []);
+
+    useEffect(() => {
+        areaLayer.current?.remove(); areaLayer.current = null;
+        if (map.current && areaBoundary) {
+            try { areaLayer.current = L.geoJSON(areaBoundary, {pmIgnore:true, interactive:false, style:{color:'#64748b',dashArray:'5 5',fillOpacity:.03}}).addTo(map.current); } catch { /* invalid legacy survey area outline */ }
+        }
+    },[areaBoundary]);
 
     useEffect(() => {
         const fn = e => { if (e.key === 'Escape') setFull(false); };
@@ -337,6 +417,21 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
     }, []);
 
     function pick(k) { map.current.pm.disableDraw(); placingRef.current = k; setPlacing(k); }
+    function locateHere(p) {
+        const m = map.current;
+        if (!m) return;
+        const { latitude:lat, longitude:lng, accuracy } = p.coords;
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat)>90 || Math.abs(lng)>180) throw Error('GPS returned invalid coordinates. Please retry.');
+        gpsLayer.current?.remove();
+        gpsLayer.current = L.featureGroup().addTo(m);
+        if (Number.isFinite(accuracy) && accuracy > 0 && accuracy <= 10000) {
+            L.circle([lat,lng],{radius:accuracy,pmIgnore:true,interactive:false,color:'#2563eb',fillOpacity:.08,weight:1}).addTo(gpsLayer.current);
+        }
+        L.circleMarker([lat,lng],{radius:8,pmIgnore:true,interactive:false,color:'#fff',fillColor:'#2563eb',fillOpacity:1,weight:3}).addTo(gpsLayer.current);
+        m.invalidateSize({pan:false});
+        m.setView([lat,lng],18,{animate:false});
+        setGpsInfo({lat,lng,accuracy});
+    }
 
     return (
         <div className={'editor-wrap ' + (full ? 'editor-fullscreen' : '')}>
@@ -349,10 +444,12 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
                 ))}
                 <button type="button" className="secondary" disabled={!historyState[0]} onClick={() => tools.current.step(-1)}>Undo</button>
                 <button type="button" className="secondary" disabled={!historyState[1]} onClick={() => tools.current.step(1)}>Redo</button>
-                <button type="button" className="secondary" onClick={() => navigator.geolocation?.getCurrentPosition(p => map.current.setView([p.coords.latitude, p.coords.longitude], 18), () => alert('GPS unavailable'))}>My location</button>
+                <button type="button" className="secondary" disabled={gps.busy} onClick={() => gps.locate(locateHere)}>{gps.busy ? 'Locating…' : 'My location'}</button>
                 <button type="button" className="secondary" onClick={() => tools.current.clear()}>Clear</button>
                 <button type="button" className="secondary" onClick={() => setFull(x => !x)}>{full ? 'Exit full screen' : '⛶ Full screen'}</button>
             </div>
+            {gps.error && <p role="alert" className="error">{gps.error.message}</p>}
+            {gpsInfo && <p role="status" className="muted mb-2">Current location: {gpsInfo.lat.toFixed(5)}, {gpsInfo.lng.toFixed(5)}{Number.isFinite(gpsInfo.accuracy) ? ' · accuracy ±'+Math.round(gpsInfo.accuracy)+' m' : ''}. Draw the parking outline separately.</p>}
             <div ref={node} className="map editor-map" />
             {tile === 'error' && <p className="error">Map tiles unavailable.</p>}
             <p className="muted">Draw separate zones and edit with the map toolbar. E = entrance; X = exit.</p>
@@ -363,6 +460,7 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
 export function PointPicker({ value, onChange, initialCenter }) {
     const node = useRef(), map = useRef(), marker = useRef(), cb = useRef(onChange);
     cb.current = onChange;
+    const gps = useGps();
     const [tile, setTile] = useState('loading');
 
     useEffect(() => {
@@ -386,14 +484,16 @@ export function PointPicker({ value, onChange, initialCenter }) {
     return (
         <div>
             <div className="flex gap-2 mb-2">
-                <button type="button" className="secondary" onClick={() => navigator.geolocation?.getCurrentPosition(p => {
+                <button type="button" className="secondary" disabled={gps.busy} onClick={() => gps.locate(p => {
+                    if (!map.current) return;
                     const pt = { type: 'Point', coordinates: [p.coords.longitude, p.coords.latitude] };
                     marker.current?.remove();
                     marker.current = L.marker([p.coords.latitude, p.coords.longitude], { icon: entranceIcon }).addTo(map.current);
                     map.current.setView([p.coords.latitude, p.coords.longitude], 16);
                     cb.current?.(pt);
-                }, () => alert('GPS unavailable'))}>Use my GPS location</button>
+                })}>{gps.busy ? 'Locating…' : 'Use my GPS location'}</button>
             </div>
+            {gps.error && <p role="alert" className="error">{gps.error.message}</p>}
             <div ref={node} className="map" style={{ height: '260px' }} />
             {tile === 'error' && <p className="error">Map tiles unavailable.</p>}
             <p className="muted text-xs mt-1">Click the map to place your establishment pin. {value?.coordinates ? `Selected: ${value.coordinates[1].toFixed(5)}, ${value.coordinates[0].toFixed(5)}` : 'No pin placed yet.'}</p>

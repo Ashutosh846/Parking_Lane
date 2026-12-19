@@ -14,6 +14,7 @@ import { transaction } from '../config/db.js';
 import { audit } from '../services/audit.js';
 import { record, updateRecord } from '../services/parking.js';
 import { publicCode } from '../services/regulations.js';
+import { planNavigation } from '../services/routing.js';
 import { findDistrictForPoint, resolveDistrict } from '../services/vidarbha.js';
 
 export const publicExtensions = Router();
@@ -237,29 +238,12 @@ publicExtensions.post('/navigation', limit(10), wrap(async (req, res) => {
         'safetyFlag.active': { $ne: true }
     }).select('entrance district').lean());
     if (!p.entrance) fail(422, 'ENTRANCE_MISSING', 'Verified entrance missing');
-    if (!process.env.ORS_API_KEY) fail(503, 'ROUTING_NOT_CONFIGURED', 'Set ORS_API_KEY or use external Google Maps directions');
-
-    async function route(profile, coordinates) {
-        try {
-            const r = await fetch((process.env.ORS_BASE_URL || 'https://api.openrouteservice.org').replace(/\/$/, '') + '/v2/directions/' + profile + '/geojson', {
-                method: 'POST',
-                headers: { Authorization: process.env.ORS_API_KEY, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ coordinates, instructions: false }),
-                signal: AbortSignal.timeout(15000)
-            });
-            if (!r.ok) throw Error();
-            const f = (await r.json()).features?.[0], s = f?.properties?.summary;
-            if (f?.geometry?.type !== 'LineString' || !Number.isFinite(s?.distance) || !Number.isFinite(s?.duration)) throw Error();
-            return { geometry: f.geometry, distanceMeters: s.distance, durationSeconds: s.duration };
-        } catch {
-            fail(503, 'ROUTING_UNAVAILABLE', 'Routing provider unavailable or route not found');
-        }
+    const result = await planNavigation(b.origin, p.entrance.coordinates, b.destination);
+    for (const warning of Object.values(result.warnings)) {
+        console.warn(req.requestId, warning.code, warning.fields);
     }
-
-    const drive = await route('driving-car', [b.origin, p.entrance.coordinates]);
-    const walk = await route('foot-walking', [p.entrance.coordinates, b.destination]);
     await Event.create({ type: 'NAVIGATION', parkingId: p._id, district: p.district }).catch(() => {});
-    ok(res, { drive, walk, entrance: p.entrance });
+    ok(res, { ...result, entrance: p.entrance });
 }));
 
 staffExtensions.get('/analytics', admin, wrap(async (req, res) => {

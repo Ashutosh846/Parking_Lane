@@ -3,7 +3,7 @@ import { Area, Parking, Media, Review, SurveyAssignment } from '../models/index.
 import {
     R, fail, roleScope, allowedActions, transition, validateSurvey,
     boundaryOverlap, insideRing, distanceToBoundary, publicVehicle,
-    bboxFilter, assertJurisdiction
+    bboxFilter, assertJurisdiction, isAdminOwnParking, isOwnAdminPending
 } from './domain.js';
 import { findDistrictForPoint, resolveDistrict, isInsideVidarbha } from './vidarbha.js';
 import { audit } from './audit.js';
@@ -101,7 +101,7 @@ export async function updateRecord(req, p, patch, s) {
     return n;
 }
 
-export async function lifecycle(req, p, act, b, s) {
+export async function lifecycle(req, p, act, b, s, { automatic = false } = {}) {
     const reason = b.reason || b.note || '';
     const to = transition(req.user, p, act, b.version, reason);
     const now = new Date();
@@ -109,6 +109,16 @@ export async function lifecycle(req, p, act, b, s) {
 
     if ([R.A, R.T].includes(req.user.role) && p.district) {
         assertJurisdiction(req.user, p);
+    }
+
+    // Older self-created submissions may still be pending after an upgrade.
+    // Approve and publish in the same transaction, preserving version/history.
+    if (act === 'publish' && isOwnAdminPending(req.user, p)) {
+        const approved = await lifecycle(req, p, 'approve', {
+            version: p.version,
+            note: 'Automatically approved: previously submitted NMC-created government parking'
+        }, s, { automatic: true });
+        return lifecycle(req, approved, 'publish', { ...b, version: approved.version }, s);
     }
 
     if (act === 'submit') {
@@ -161,8 +171,17 @@ export async function lifecycle(req, p, act, b, s) {
         toStatus: to,
         version: n.version,
         reason,
-        ...(act === 'submit' ? { overlapAcknowledged: !!b.overlapAcknowledged } : {})
+        ...(act === 'submit' ? { overlapAcknowledged: !!b.overlapAcknowledged } : {}),
+        ...(automatic ? { automatic: true } : {})
     }, p.areaId, p.district);
+    // Run only after the ordinary submit checks and write have succeeded.
+    // Both transitions share the caller's MongoDB transaction.
+    if (act === 'submit' && isAdminOwnParking(req.user, n)) {
+        return lifecycle(req, n, 'approve', {
+            version: n.version,
+            note: 'Automatically approved: government parking created and submitted by its NMC administrator'
+        }, s, { automatic: true });
+    }
     return n;
 }
 
@@ -182,6 +201,7 @@ export function filters(q) {
 export const detail = (p, u) => ({
     ...(p.toObject ? p.toObject() : p),
     allowedActions: allowedActions(u, p),
+    autoApprovalEligible: isAdminOwnParking(u, p),
     canEdit: ([R.A, R.S].includes(u.role) || (u.role === R.O && String(p.ownerId) === String(u._id))) && ['DRAFT', 'RETURNED'].includes(p.status)
 });
 

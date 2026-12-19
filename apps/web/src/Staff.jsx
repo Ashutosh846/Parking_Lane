@@ -1,8 +1,10 @@
+import { CaptureInput, CaptureDate, captureDatePayload } from './Capture';
 import { prepareImage } from './prepare-image';
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useParams, useLocation } from 'react-router-dom';
 import { get, api, send, qs, uploadImage, mediaUrl } from './api';
 import { useAuth } from './Auth';
+import { useParkingSurvey, SurveyMeasurement } from './ParkingSurvey';
 import { MapView, MapEditor } from './Map';
 import { RestrictionPanel, QRPanel } from './Extensions';
 import { ParkingInfo, Panorama } from './Public';
@@ -20,12 +22,19 @@ export function Dashboard() {
             <State state={state}>
                 {d => (
                     <>
-                        <div className="stat-grid">
+                        <div className="stat-grid overview-metrics">
                             <div className="panel stat"><span>Total records in scope</span><strong>{Object.values(d.counts).reduce((a, b) => a + b, 0)}</strong></div>
-                            <div className="panel stat"><span>Pending verification</span><strong>{(d.counts.SUBMITTED || 0) + (d.counts.UNDER_REVIEW || 0)}</strong></div>
-                            {statuses.map(s => <Link className="panel stat" to={'/staff/parking?status=' + s} key={s}><Status value={s} /><strong>{d.counts[s]}</strong></Link>)}
+                            {[R.A, R.T].includes(user.role)
+                                ? <Link className="panel stat" to="/staff/reviews"><span>Pending verification</span><strong>{(d.counts.SUBMITTED || 0) + (d.counts.UNDER_REVIEW || 0)}</strong></Link>
+                                : <div className="panel stat"><span>Pending verification</span><strong>{(d.counts.SUBMITTED || 0) + (d.counts.UNDER_REVIEW || 0)}</strong></div>}
+                            <Link className="panel stat" to="/staff/parking?status=PUBLISHED"><span>Published parking</span><strong>{d.counts.PUBLISHED || 0}</strong></Link>
+                            <Link className="panel stat" to={[R.A, R.T].includes(user.role) ? '/staff/reviews' : '/staff/parking?status=PUBLISHED'}><span>Safety flags</span><strong>{d.flagged || 0}</strong></Link>
                         </div>
-                        <div className="stat-grid mt-4">
+                        {user.role === R.A && <section className="panel admin-actions"><h2>Quick actions</h2><div className="toolbar mt-2"><Link className="primary" to="/staff/reviews">Review parking requests</Link><Link className="secondary" to="/staff/owners?add=1">Add shop owner</Link><Link className="secondary" to="/staff/owners">Manage shop owners</Link><Link className="secondary" to="/staff/analytics">Analytics</Link><Link className="secondary" to="/staff/revisions">Revisions</Link><Link className="secondary" to="/staff/reports">Citizen reports</Link></div></section>}
+                        <section className="panel dashboard-section"><h2>Parking workflow</h2><div className="stat-grid mt-3 workflow-metrics">
+                            {statuses.map(s => <Link className="panel stat" to={'/staff/parking?status=' + s} key={s}><Status value={s} /><strong>{d.counts[s]}</strong></Link>)}
+                        </div></section>
+                        <section className="panel dashboard-section"><h2>Capacity &amp; operations</h2><div className="stat-grid mt-3 workflow-metrics">
                             {[
                                 ['Published permitted capacity', d.capacity.total],
                                 ['Known car capacity', d.capacity.car],
@@ -39,21 +48,7 @@ export function Dashboard() {
                                     ['Re-verification due', d.reverificationDue]
                                 ] : [])
                             ].map(([k, v]) => <div className="panel stat" key={k}><span>{k}</span><strong>{v}</strong></div>)}
-                        </div>
-                        {user.role === R.A && (
-                            <div className="toolbar mt-4">
-                                <Link className="primary" to="/staff/analytics">Open analytics</Link>
-                                <Link className="secondary" to="/staff/owners">Verify Shop Owners</Link>
-                                <Link className="secondary" to="/staff/revisions">Review Revisions</Link>
-                                <Link className="secondary" to="/staff/reports">Manage reports</Link>
-                            </div>
-                        )}
-                        <section className="panel mt-4">
-                            <h2>Safety flags</h2>
-                            <p className="big-number">{d.flagged}</p>
-                            <p className="muted">Published records reported for authority attention.</p>
-                            <Link className="secondary mt-2" to={user.role === R.T ? '/staff/reviews' : '/staff/parking?status=PUBLISHED'}>View records</Link>
-                        </section>
+                        </div></section>
                     </>
                 )}
             </State>
@@ -255,6 +250,7 @@ function MediaItem({ m, id, onDelete, canEdit, onComplete, onHotspots }) {
 
 export function MediaManager({ p, reload, canEdit }) {
     const [file, setFile] = useState(null), [kind, setKind] = useState('PHOTO'), [busy, setBusy] = useState(false), [error, setError] = useState(null);
+    const [capturedAt, setCapturedAt] = useState('');
     const endpoint = `/staff/parking/${p._id}/media`;
     async function perform(fn) { setBusy(true); setError(null); try { await fn(); } catch (e) { setError(e); } finally { setBusy(false); reload(); } }
     async function upload(e) {
@@ -263,9 +259,9 @@ export function MediaManager({ p, reload, canEdit }) {
         if (!file) return;
         await perform(async () => {
             const selected = await prepareImage(file, kind);
-            const result = await send(endpoint, 'POST', { kind, mimeType: selected.type, sizeBytes: selected.size, version: p.version });
+            const result = await send(endpoint, 'POST', { kind, mimeType: selected.type, sizeBytes: selected.size, version: p.version, ...captureDatePayload(capturedAt) });
             await uploadImage(`${endpoint}/${result.media._id}/complete`, selected, result.version);
-            setFile(null);
+            setFile(null); setCapturedAt('');
             form.reset();
         });
     }
@@ -276,8 +272,9 @@ export function MediaManager({ p, reload, canEdit }) {
             <ErrorNote error={error} />
             {canEdit && (
                 <form className="toolbar mt-3" onSubmit={upload}>
-                    <Field label="Media type"><select value={kind} onChange={e => setKind(e.target.value)}><option value="PHOTO">Photo</option><option value="PANORAMA_360">360° panorama</option></select></Field>
-                    <Field label="Capture / choose image"><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files[0])} required /></Field>
+                    <Field label="Media type"><select value={kind} onChange={e => { setKind(e.target.value); setFile(null); }}><option value="PHOTO">Photo</option><option value="PANORAMA_360">360° panorama</option></select></Field>
+                    <CaptureInput kind={kind} file={file} onFile={setFile} />
+                    <CaptureDate value={capturedAt} onChange={setCapturedAt} />
                     <button className="primary" disabled={!file || busy}>{busy ? 'Processing…' : 'Upload image'}</button>
                 </form>
             )}
@@ -300,6 +297,8 @@ const actionNames = { submit: 'Submit for verification', approve: 'Approve', ret
 
 export function ParkingDetail() {
     const nav = useNavigate(), { user } = useAuth(), { id } = useParams();
+    const loc = useLocation(), toast = useToast();
+    const inReviewQueue = loc.pathname.startsWith('/staff/reviews/');
     const state = useLoad(() => get('/staff/parking/' + id), [id]);
     const history = useLoad(() => get('/staff/parking/' + id + '/history'), [id]);
     const [act, setAct] = useState(''), [reason, setReason] = useState(''), [overlap, setOverlap] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(null);
@@ -311,9 +310,12 @@ export function ParkingDetail() {
         setBusy(true);
         setError(null);
         try {
-            await send(`/staff/parking/${id}/${act}`, 'POST', { version: p.version, reason, overlapAcknowledged: overlap });
+            const updated = await send(`/staff/parking/${id}/${act}`, 'POST', { version: p.version, reason, overlapAcknowledged: overlap });
+            if (act === 'submit' && updated.status === 'APPROVED') toast('Parking automatically approved. You can now publish it.', 'success');
+            else if (act === 'approve') toast('Parking approved.', 'success');
+            else if (act === 'publish') toast('Parking published.', 'success');
             setAct(''); setReason(''); setOverlap(false);
-            if (act === 'return' && user.role === R.T) nav('/staff/reviews');
+            if (act === 'return' && (inReviewQueue || user.role === R.T)) nav('/staff/reviews');
             else reload();
         } catch (err) {
             setError(err);
@@ -324,9 +326,13 @@ export function ParkingDetail() {
     }
 
     const p = state.data;
+    const ownPending = p?.autoApprovalEligible && ['SUBMITTED', 'UNDER_REVIEW'].includes(p.status);
+    const actionLabel = a => a === 'submit' && p?.autoApprovalEligible
+        ? 'Submit & auto-approve'
+        : a === 'publish' && ownPending ? 'Publish parking (auto-approve)' : actionNames[a];
     return (
         <>
-            <Link className="text-brand" to={user.role === R.T ? '/staff/reviews' : '/staff/parking'}>← Back to records</Link>
+            <Link className="text-brand" to={inReviewQueue || user.role === R.T ? '/staff/reviews' : '/staff/parking'}>← Back to records</Link>
             {state.error ? <ErrorNote error={state.error} /> : !p ? <p>Loading…</p> : (
                 <>
                     <Title
@@ -360,17 +366,20 @@ export function ParkingDetail() {
 
                     <section className="panel mt-4">
                         <h2>{p.canEdit ? 'Step 6 · Review and submit' : 'Workflow actions'}</h2>
+                        {p.autoApprovalEligible && p.canEdit && <p className="muted">Your government parking is approved automatically after successful submission. Publish it when ready.</p>}
+                        {ownPending && <p className="muted">This parking was created by you. Publishing will automatically approve it first.</p>}
+                        {p.status === 'APPROVED' && user.role === R.A && <p className="muted">Approved. Publish this parking to make it visible on the public map.</p>}
                         <div className="flex flex-wrap gap-2 my-3">
                             {p.allowedActions.filter(a => actionNames[a]).map(a => (
                                 <button disabled={state.loading} key={a} className={['flag', 'deactivate', 'return', 'reject'].includes(a) ? 'danger' : 'primary'} onClick={() => { setAct(a); setReason(''); setError(null); setOverlap(false); }}>
-                                    {actionNames[a]}
+                                    {actionLabel(a)}
                                 </button>
                             ))}
                             {!p.allowedActions.length && <p className="muted">No actions available for your role and record status.</p>}
                         </div>
                         {act && (
                             <form className="action-dialog" onSubmit={e => action(e, p)}>
-                                <h3>Confirm: {actionNames[act]}</h3>
+                                <h3>Confirm: {actionLabel(act)}</h3>
                                 <ErrorNote error={error} />
                                 <Field label={['return', 'reject', 'suspend', 'flag', 'deactivate', 'reopen'].includes(act) ? 'Reason (required)' : 'Note (optional)'}>
                                     <textarea value={reason} required={['return', 'reject', 'suspend', 'flag', 'deactivate', 'reopen'].includes(act)} onChange={e => setReason(e.target.value)} />
@@ -445,13 +454,21 @@ function SurveyForm({ p, areas }) {
     function field(k, l, props = {}) { return <Field label={l}><input value={f[k]} onChange={e => change(k, e.target.value)} {...props} /></Field>; }
     const talukasState = useLoad(() => f.district ? get('/public/talukas?' + qs({ district: f.district })) : Promise.resolve([]), [f.district]);
     const distCenter = VIDARBHA_DISTRICTS.find(d => d.name === f.district)?.center;
+    const survey = useParkingSurvey(f, set, areas);
+    function next() {
+        if (step === 0 && (!survey.measurement.area || !f.entrance)) {
+            setError(Error('Draw the parking boundary and set its entrance before continuing.')); return;
+        }
+        if (step === 1 && !f.areaId) { setError(Error('Select the survey area containing your parking.')); return; }
+        setError(null); setStep(x => Math.min(3,x+1));
+    }
 
     async function save(e) {
         e.preventDefault();
         setBusy(true);
         setError(null);
         try {
-            if (!f.areaId) throw Error('Select a survey area in step 1');
+            if (!f.areaId) throw Error('Select a survey area in Location details (step 2)');
             const dObj = VIDARBHA_DISTRICTS.find(d => d.name === f.district);
             const b = {
                 areaId: f.areaId, name: f.name, lane: f.lane, landmark: f.landmark, address: f.address,
@@ -477,21 +494,32 @@ function SurveyForm({ p, areas }) {
     }
 
     return (
-        <form className="form-stack survey-wizard" onSubmit={e => { if (step < 3) { e.preventDefault(); setStep(x => Math.min(3, x + 1)); } else save(e); }}>
+        <form className="form-stack survey-wizard" onSubmit={e => { if (step < 3) { e.preventDefault(); next(); } else save(e); }}>
             <div className="panel">
-                <div className="survey-steps">{['Basic info', 'GIS geometry', 'Capacity', 'Timings', 'Media', 'Review'].map((l, i) => <span key={l} className={i === step ? 'current' : i < step ? 'done' : ''}>{i + 1}. {l}</span>)}</div>
-                <progress value={step + 1} max="6" aria-label="Survey progress" />
-                <p className="muted">Step {step + 1} of 6 · Media and submission follow after saving the draft.</p>
+                <div className="survey-steps">{['Map & measurements', 'Location details', 'Capacity & fees', 'Timings'].map((l, i) => <span key={l} className={i === step ? 'current' : i < step ? 'done' : ''}>{i + 1}. {l}</span>)}</div>
+                <progress value={step + 1} max="4" aria-label="Survey progress" />
+                <p className="muted">Step {step + 1} of 4 · Media and submission follow after saving the draft.</p>
             </div>
             <ErrorNote error={error} />
 
-            <section className="panel" hidden={step !== 0}>
-                <h2>Parking location (Vidarbha)</h2>
+            {step === 0 && <section className="panel">
+                <h2>Draw parking &amp; measure area</h2>
+                <p className="muted mb-3">Use My location or pan to the parking site. Draw the boundary, then set the entrance. The area and address are calculated from your drawing.</p>
+                <MapEditor boundary={f.boundary} entrance={f.entrance} exit={f.exit} initialCenter={distCenter} areaBoundary={areas.find(a => a._id === f.areaId)?.boundary} onChange={survey.changeGeometry} />
+                <div className="muted text-sm">{f.boundary?.coordinates?.length || 0} polygons · Entrance: {f.entrance?.coordinates?.map(v => v.toFixed(6)).join(', ') || 'not set'}</div>
+                <SurveyMeasurement survey={survey} />
+                <div className="form-grid mt-3">{field('roadWidthMeters', 'Road width (m)', { type: 'number', min: 0.1, step: 0.1 })}{field('usableWidthMeters', 'Usable parking width (m)', { type: 'number', min: 0.1, step: 0.1 })}</div>
+                <label className="check mt-3"><input type="checkbox" checked={f.roadAccessConfirmed} onChange={e => change('roadAccessConfirmed', e.target.checked)} /> I have checked road access to the entrance on site.</label>
+            </section>}
+
+            <section className="panel" hidden={step !== 1}>
+                <h2>Location details</h2>
+                {survey.status && <p className="notice mb-3">{survey.status.message} Check the address and survey area before continuing.</p>}
                 <div className="form-grid">
                     <Field label="Survey area *">
                         <select value={f.areaId} onChange={e => {
                             const area = areas.find(a => a._id === e.target.value);
-                            set(s => ({ ...s, areaId: e.target.value, ...(area?.district ? { district: area.district, taluka: area.taluka || '' } : {}) }));
+                            set(s => ({ ...s, areaId: e.target.value, ...(area?.district ? { district: area.district, taluka: area.taluka || s.taluka } : {}) }));
                         }}>
                             <option value="">Select area</option>
                             {areas.filter(a => a.isActive).map(a => <option key={a._id} value={a._id}>{a.name} ({a.district || 'Area'})</option>)}
@@ -517,14 +545,6 @@ function SurveyForm({ p, areas }) {
                     {field('address', 'Full address')}
                     {field('surveyDate', 'Survey date', { type: 'date' })}
                 </div>
-            </section>
-
-            <section className="panel" hidden={step !== 1}>
-                <h2>Map boundary and entrance</h2>
-                <MapEditor key={f.areaId + f.district} boundary={f.boundary} entrance={f.entrance} exit={f.exit} initialCenter={distCenter} areaBoundary={areas.find(a => a._id === f.areaId)?.boundary} onChange={v => set(s => ({ ...s, ...v }))} />
-                <div className="muted text-sm">{f.boundary?.coordinates?.length || 0} polygons · Entrance: {f.entrance?.coordinates?.map(v => v.toFixed(6)).join(', ') || 'not set'}</div>
-                <div className="form-grid">{field('roadWidthMeters', 'Road width (m)', { type: 'number', min: 0.1, step: 0.1 })}{field('usableWidthMeters', 'Usable parking width (m)', { type: 'number', min: 0.1, step: 0.1 })}</div>
-                <label className="check mt-3"><input type="checkbox" checked={f.roadAccessConfirmed} onChange={e => change('roadAccessConfirmed', e.target.checked)} /> I have checked road access to the entrance on site.</label>
             </section>
 
             <section className="panel" hidden={step !== 2}>
@@ -581,7 +601,7 @@ function SurveyForm({ p, areas }) {
                 <div className="flex gap-2">
                     <button type="button" className="secondary" disabled={step === 0 || busy} onClick={() => setStep(x => x - 1)}>Back</button>
                     {step < 3
-                        ? <button type="button" className="primary" onClick={() => { if (step === 0 && !f.areaId) { setError(Error('Select a survey area')); return; } setError(null); setStep(x => x + 1); }}>Next</button>
+                        ? <button type="button" className="primary" onClick={next}>Next</button>
                         : <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save draft & continue'}</button>}
                 </div>
             </div>

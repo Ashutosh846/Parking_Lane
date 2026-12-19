@@ -1,14 +1,15 @@
 export const HOSTED_IMAGE_BYTES=4_000_000;
 // Compress before reserving media metadata so the server can validate the exact bytes.
 export async function prepareImage(file, kind, hosted=import.meta.env.PROD) {
-    if (!hosted || file.size <= HOSTED_IMAGE_BYTES) return file;
     if (!['image/jpeg','image/png','image/webp'].includes(file.type)) throw Error('Choose a JPEG, PNG or WebP image.');
     const max=(kind==='PANORAMA_360'?25:10)*1024*1024;
     if(file.size>max) throw Error('Image exceeds the original file size limit.');
+    if (kind !== 'PANORAMA_360' && (!hosted || file.size <= HOSTED_IMAGE_BYTES)) return file;
     const image=await createImageBitmap(file);
     try {
         if(image.width*image.height>80_000_000) throw Error('Image resolution is too large.');
         if(kind==='PANORAMA_360'&&(Math.abs(image.width/image.height-2)>.05||image.width<1000))throw Error('Choose a 2:1 equirectangular panorama at least 1000 pixels wide.');
+        if (!hosted || file.size <= HOSTED_IMAGE_BYTES) return file;
         const canvas=document.createElement('canvas');
         for(const [width,quality] of (kind==='PANORAMA_360'?[[6400,.85],[4800,.78],[3200,.72],[2000,.65]]:[[2400,.85],[1800,.78],[1200,.72]])){
             const scale=Math.min(1,width/Math.max(image.width,image.height));canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);

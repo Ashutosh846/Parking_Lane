@@ -328,6 +328,8 @@ surveyAssignment.index({ parkingId: 1 });
 const media = new Schema({
     parkingId: ref('Parking', true),
     uploadedBy: ref('User', true),
+    capturedAt: Date,
+    uploadedAt: Date,
     kind: { type: String, enum: ['PHOTO', 'PANORAMA_360'], required: true },
     category: { type: String, enum: ['GENERAL', 'ENTRANCE', 'BOUNDARY', 'SIGNBOARD'], default: 'GENERAL' },
     description: { type: String, maxlength: 250 },
