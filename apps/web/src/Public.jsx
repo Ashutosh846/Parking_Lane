@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { get, api, qs, mediaUrl } from './api';
-import { MapView, VIDARBHA_BBOX } from './Map';
+import { MapView, ParkingMapPreview, VIDARBHA_BBOX } from './Map';
 import {
     Brand, ErrorNote, Field, State, Skeleton, useLoad, navUrl,
     PageNav, ThemeToggle, VIDARBHA_DISTRICTS, eligibilityOptions, statusLabel
 } from './ui';
 import 'pannellum/build/pannellum.css';
+import { getGps } from './gps';
+import { gpsLocation, formatDistance, locationCoords, mapsDirectionsUrl, straightLineMeters, navigationPayload, freshNavigationLocation, hasNavigationAccuracy, routeStartOffsetMeters } from './navigation';
 import { ReportForm } from './Extensions';
 
 const RECENT_KEY = 'parklane-recent-searches';
@@ -73,20 +75,19 @@ export function Header() {
             <nav>
                 <ThemeToggle />
                 <Link to="/about">About</Link>
-                <Link className="secondary" to="/owner/register">List Business Parking</Link>
-                <Link className="secondary" to="/owner/login">Owner Login</Link>
                 <Link className="secondary" to="/staff/login">Authority Login</Link>
             </nav>
         </header>
     );
 }
 
-export function ParkingInfo({ p, internal = false }) {
+export function ParkingInfo({ p, internal = false, navigation, distanceSource }) {
     const isBiz = p.ownershipType === 'BUSINESS';
     const eligText = eligibilityOptions.find(([k]) => k === p.eligibility)?.[1] || statusLabel(p.eligibility || 'PUBLIC_FREE');
 
     return (
         <>
+            {!internal && (p.boundary || p.entrance) && <ParkingMapPreview p={p} />}
             <div className="flex items-center gap-2 flex-wrap">
                 <h2>{p.name || 'Untitled draft'}</h2>
                 <span className={isBiz ? 'badge-biz' : 'badge-gov'}>
@@ -101,7 +102,7 @@ export function ParkingInfo({ p, internal = false }) {
 
             <p className="muted">
                 {[p.address, p.locality, p.taluka, p.district ? `${p.district} District` : ''].filter(Boolean).join(' · ')}
-                {p.distanceMeters != null && ` · ${Math.round(p.distanceMeters)} m straight-line distance`}
+                {p.distanceMeters != null && ` · ${formatDistance(p.distanceMeters)} straight-line${distanceSource ? ' from ' + distanceSource : ''}`}
             </p>
 
             <div className="facts">
@@ -110,7 +111,7 @@ export function ParkingInfo({ p, internal = false }) {
                 <div><span>Permitted capacity</span><b>{p.capacity?.total ?? '—'}</b></div>
                 <div><span>Fee</span><b>{!p.fee?.type ? '—' : p.fee.type === 'FREE' ? 'Free' : p.fee?.amount != null ? `₹${p.fee.amount} / ${p.fee.unit || 'entry'}` : p.fee?.hourlyRate != null ? `₹${p.fee.hourlyRate}/hr` : 'Paid · amount unknown'}</b></div>
                 <div><span>Timings (IST)</span><b>{!p.timing?.mode ? '—' : p.timing.mode === 'ALL_DAY' ? 'All day' : 'Scheduled'}</b></div>
-                <div><span>Verification</span><b>{p.isDemo ? 'Demo' : p.approvedAt ? new Date(p.approvedAt).toLocaleDateString('en-IN') : 'Pending / unavailable'}</b></div>
+                <div><span>Verification</span><b>{p.isDemo ? 'Demo' : p.approvedAt ? new Date(p.approvedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : 'Pending / unavailable'}</b></div>
             </div>
 
             {p.timing?.mode === 'SCHEDULED' && (
@@ -141,14 +142,22 @@ export function ParkingInfo({ p, internal = false }) {
             </div>
 
             {!internal && !p.isDemo && (p.permission?.allowed !== false || p.visitPermission?.allowed) && navUrl(p) && (
-                <a className="primary w-full mt-3" href={navUrl(p)} target="_blank" rel="noreferrer">Get directions ↗</a>
+                navigation || <div className="flex flex-wrap gap-2 mt-3">
+                    <a className="primary" href={navUrl(p, 'drive')} target="_blank" rel="noreferrer">Drive from my location ↗</a>
+                    <a className="secondary" href={navUrl(p, 'walk')} target="_blank" rel="noreferrer">Walk from my location ↗</a>
+                </div>
             )}
             {p.isDemo && <p className="error">Sample location only. Do not navigate here for parking.</p>}
+            <h3 className="mt-4">Recorded survey images</h3>
+            {p.surveyDate && <p className="muted">Survey: {new Date(p.surveyDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</p>}
+            {!p.media?.length && <p className="muted">No published photographs yet.</p>}
             {p.media?.map(m => (
                 <div key={m._id} className="mt-3">
                     {m.kind === 'PANORAMA_360'
                         ? <Panorama url={mediaUrl(m.url)} hotspots={m.hotspots} />
                         : <a href={mediaUrl(m.url)} target="_blank" rel="noreferrer"><img className="parking-photo" loading="lazy" src={mediaUrl(m.url)} alt="Surveyed parking area — open full size" /></a>}
+                    {m.kind === 'PANORAMA_360' && <small className="muted block">Drag to explore the 360° view.</small>}
+                    {(m.capturedAt || m.uploadedAt || m.createdAt) && <small className="muted block">{m.capturedAt ? 'Captured' : m.uploadedAt ? 'Uploaded' : 'Media record created'}: {new Date(m.capturedAt || m.uploadedAt || m.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</small>}
                     {m.description && <small className="muted block mt-1">{m.description}</small>}
                 </div>
             ))}
@@ -169,6 +178,8 @@ export function PublicHome() {
     const [bbox, setBbox] = useState(VIDARBHA_BBOX);
     const [q, setQ] = useState('');
     const [searching, setSearching] = useState(false);
+    const [gpsBusy, setGpsBusy] = useState(false);
+    const locationRequest = useRef(0);
     const [searchError, setSearchError] = useState(null);
     const [selected, setSelected] = useState(null);
     const [sheet, setSheet] = useState(true);
@@ -184,8 +195,10 @@ export function PublicHome() {
     const [maxWalk, setMaxWalk] = useState('');
     const [route, setRoute] = useState(null);
     const [origin, setOrigin] = useState(null);
+    const [routeMode, setRouteMode] = useState('drive');
     const [routeBusy, setRouteBusy] = useState(false);
     const [routeError, setRouteError] = useState(null);
+    const routeRequest = useRef(0);
 
     const [suggestions, setSuggestions] = useState([]);
     const [suggestMeta, setSuggestMeta] = useState(null);
@@ -214,20 +227,8 @@ export function PublicHome() {
         } catch { /* ignore */ }
     }, [district]);
 
-    // Check already-granted GPS permission on startup (does not prompt aggressively)
-    useEffect(() => {
-        if (!navigator.permissions || !navigator.geolocation) return;
-        navigator.permissions.query({ name: 'geolocation' }).then(res => {
-            if (res.state === 'granted') {
-                navigator.geolocation.getCurrentPosition(pos => {
-                    const { latitude: lat, longitude: lng } = pos.coords;
-                    if (lat >= 18.7 && lat <= 21.8 && lng >= 75.8 && lng <= 81.1) {
-                        setTarget(prev => prev || { lat, lng, name: 'My location' });
-                    }
-                }, () => {}, { timeout: 5000 });
-            }
-        }).catch(() => {});
-    }, []);
+    // Location is requested only by explicit GPS or in-app navigation actions.
+    useEffect(() => () => { locationRequest.current++; }, []);
 
     // Debounced Vidarbha-wide autocomplete with request cancellation
     useEffect(() => {
@@ -333,14 +334,21 @@ export function PublicHome() {
     }
 
     function choose(p) {
+        locationRequest.current++;
+        routeRequest.current++;
+        setRouteBusy(false); setRoute(null); setRouteError(null);
+        setGpsBusy(false);
         searchInput.current = false;
         abortRef.current?.abort();
         setSuggestions([]);
         setSuggestOpen(false);
         setActiveSuggest(-1);
         clearTimeout(timer.current);
-        setTarget({ lat: p.lat, lng: p.lng });
-        if (p.district) setDistrict(p.district);
+        const fix = { lat: p.lat, lng: p.lng, source: p.source === 'gps' ? 'gps' : 'place', accuracy: p.accuracy, capturedAt: p.capturedAt };
+        setTarget(fix);
+        setOrigin(fix.source === 'gps' ? fix : null);
+        setDistrict(p.district || '');
+        setTaluka(''); setLocality(''); setPage(1);
         setSelected(null);
         setPicking(false);
         setSheet(true);
@@ -351,18 +359,19 @@ export function PublicHome() {
         }
     }
 
-    function gps() {
-        setSearchError(null);
-        setSuggestOpen(false);
-        if (!navigator.geolocation) return setSearchError(new Error('GPS unavailable; search or choose on map.'));
-        navigator.geolocation.getCurrentPosition(p => {
-            const { latitude: lat, longitude: lng } = p.coords;
-            if (lat < 18.7 || lat > 21.8 || lng < 75.8 || lng > 81.1) {
-                setSearchError(new Error('Detected GPS location is outside the Vidarbha region. Choose a Vidarbha district or place instead.'));
-                return;
-            }
-            choose({ lat, lng, name: 'My location' });
-        }, () => setSearchError(new Error('Location access denied or unavailable. Use manual search.')), { timeout: 10000, enableHighAccuracy: true });
+    async function gps() {
+        const request = ++locationRequest.current;
+        setGpsBusy(true); setSearchError(null); setSuggestOpen(false);
+        try {
+            const p = await getGps();
+            if (request !== locationRequest.current) return;
+            const fix = gpsLocation(p);
+            const { lat, lng } = fix;
+            if (lat < 18.7 || lat > 21.8 || lng < 75.8 || lng > 81.1) throw Error('Detected location is outside the Vidarbha search region. Choose a covered district or place.');
+            choose({ ...fix, name: 'My location' });
+        } catch (err) {
+            if (request === locationRequest.current) setSearchError(err);
+        } finally { if (request === locationRequest.current) setGpsBusy(false); }
     }
 
     function bounds(b) {
@@ -371,39 +380,103 @@ export function PublicHome() {
         timer.current = setTimeout(() => { setBbox(b); setPage(1); }, 250);
     }
 
-    function select(p) { setRoute(null); setRouteError(null); setSelected(p); setSheet(true); }
+    function select(p) { locationRequest.current++; routeRequest.current++; setRouteBusy(false); setGpsBusy(false); setRoute(null); setRouteError(null); setSelected(p); setSheet(true); }
 
-    function previewRoute() {
-        setRouteBusy(true);
-        setRouteError(null);
-        if (!navigator.geolocation) { setRouteBusy(false); return setRouteError(Error('GPS unavailable')); }
-        const parkingId = selected._id, destination = [target.lng, target.lat];
-        navigator.geolocation.getCurrentPosition(async p => {
-            const here = { lat: p.coords.latitude, lng: p.coords.longitude };
-            try {
-                const r = await api('/public/navigation', { method: 'POST', body: { parkingId, origin: [here.lng, here.lat], destination } });
-                setOrigin(here);
-                setRoute(r.data);
-            } catch (e) { setRouteError(e); }
-            finally { setRouteBusy(false); }
-        }, () => { setRouteBusy(false); setRouteError(Error('GPS permission required for route preview')); }, { timeout: 10000 });
+    function syncNavigationOrigin(here) {
+        if (target?.source === 'gps') {
+            if (here.lat < 18.7 || here.lat > 21.8 || here.lng < 75.8 || here.lng > 81.1) throw Error('Detected location is outside the Vidarbha search region.');
+            setTarget(here);
+            setPage(1);
+            setSelected(p => p && ({
+                ...p,
+                distanceMeters: straightLineMeters(locationCoords(here), p.entrance?.coordinates),
+                score: undefined, estimatedWalkingMeters: undefined, estimatedWalkingMinutes: undefined, recommendationReason: undefined
+            }));
+        }
+        setOrigin(here);
     }
 
-    useEffect(() => { setRoute(null); setRouteError(null); }, [selected?._id, target?.lat, target?.lng]);
+    async function previewRoute(mode = routeMode) {
+        if (!selected?._id) return;
+        const request = ++routeRequest.current;
+        setRouteMode(mode);
+        setRouteBusy(true); setRouteError(null); setRoute(null);
+        const parkingId = selected._id;
+        try {
+            // Never reuse an old search fix for a new navigation request.
+            const here = await freshNavigationLocation(() => getGps());
+            if (request !== routeRequest.current) return;
+            syncNavigationOrigin(here);
+            if (!hasNavigationAccuracy(here))
+                throw Error('Your browser location is too approximate for a reliable route. Use Google Maps from your current location or refresh GPS.');
+            const r = await api('/public/navigation', { method: 'POST', body: navigationPayload(parkingId, here, target, mode) });
+            if (request === routeRequest.current) setRoute(r.data);
+        } catch (e) { if (request === routeRequest.current) setRouteError(e); }
+        finally { if (request === routeRequest.current) setRouteBusy(false); }
+    }
+
+    async function refreshNavigationGps() {
+        const request = ++locationRequest.current;
+        routeRequest.current++;
+        setGpsBusy(true); setRouteBusy(false); setRoute(null); setRouteError(null);
+        try {
+            const here = await freshNavigationLocation(() => getGps());
+            if (request !== locationRequest.current) return;
+            syncNavigationOrigin(here);
+        } catch (error) { if (request === locationRequest.current) setRouteError(error); }
+        finally { if (request === locationRequest.current) setGpsBusy(false); }
+    }
+
+    function changeRouteMode(mode) {
+        routeRequest.current++;
+        setRouteMode(mode); setRoute(null); setRouteError(null); setRouteBusy(false);
+    }
+
+    useEffect(() => { routeRequest.current++; setRoute(null); setRouteError(null); setRouteBusy(false); return () => { routeRequest.current++; }; }, [selected?._id, target?.source, target?.source === 'gps' ? null : target?.lat, target?.source === 'gps' ? null : target?.lng]);
+
+    const distanceSource = target?.source === 'gps' ? 'your GPS location' : 'selected search location';
+    const entrance = detail.data?.entrance?.coordinates || selected?.entrance?.coordinates;
+    const directDistance = straightLineMeters(locationCoords(origin), entrance);
+    const snappedStartDistance = routeStartOffsetMeters(route, origin);
+    const googleNavigationUrl = navUrl({ entrance: { coordinates: entrance } }, routeMode);
+    const onwardTarget = target?.source !== 'gps' ? locationCoords(target) : null;
+    const directions = selected && (
+        <section className="panel mt-3">
+            <h3>Directions to parking</h3>
+            <div className="flex flex-wrap gap-2 mt-2">
+                <button type="button" className={routeMode === 'drive' ? 'primary' : 'secondary'} disabled={routeBusy || gpsBusy} aria-pressed={routeMode === 'drive'} onClick={() => changeRouteMode('drive')}>Drive</button>
+                <button type="button" className={routeMode === 'walk' ? 'primary' : 'secondary'} disabled={routeBusy || gpsBusy} aria-pressed={routeMode === 'walk'} onClick={() => changeRouteMode('walk')}>Walk</button>
+                <button type="button" className="secondary" disabled={routeBusy || gpsBusy} onClick={refreshNavigationGps}>Refresh GPS</button>
+            </div>
+            {googleNavigationUrl && <a className="primary w-full mt-2" href={googleNavigationUrl} target="_blank" rel="noreferrer">Get directions in Google Maps ↗</a>}
+            <button type="button" className="secondary w-full mt-2" disabled={routeBusy || gpsBusy} onClick={() => previewRoute()}>{routeBusy ? 'Locating / calculating…' : 'Preview route on ParkLane'}</button>
+            {origin && <>
+                <p className="muted mt-2">ParkLane browser location{origin.accuracy != null ? ' · accuracy ±' + formatDistance(origin.accuracy) : ''}</p>
+                {!hasNavigationAccuracy(origin) && <p className="notice">This browser location is approximate. Refresh GPS or use Google Maps current location.</p>}
+                {directDistance != null && <p>From your GPS (straight-line): <b>{formatDistance(directDistance)}</b>{!hasNavigationAccuracy(origin) ? ' (approximate)' : ''}</p>}
+            </>}
+            <ErrorNote error={routeError} />
+            {route && <>
+                {snappedStartDistance > 75 && <p className="notice">The road route starts {formatDistance(snappedStartDistance)} from the browser location because the provider matched it to a road. Use Google Maps if this is not the correct start.</p>}
+                {route.drive && <p>Driving distance: <b>{formatDistance(route.drive.distanceMeters)}</b> · {Math.ceil(route.drive.durationSeconds / 60)} min</p>}
+                {route.approachWalk && <p>Walking distance to parking: <b>{formatDistance(route.approachWalk.distanceMeters)}</b> · {Math.ceil(route.approachWalk.durationSeconds / 60)} min</p>}
+                {route.walk && <p>Walk from parking to destination: {formatDistance(route.walk.distanceMeters)} · {Math.ceil(route.walk.durationSeconds / 60)} min</p>}
+                {Object.entries(route.warnings || {}).map(([leg, warning]) => <ErrorNote key={leg} error={warning} />)}
+            </>}
+            <p className="muted text-xs">Google Maps uses its own current location; it does not reuse ParkLane's browser coordinates. Allow location access in Google Maps if requested.</p>
+            {onwardTarget && mapsDirectionsUrl(onwardTarget, entrance, 'walk') && <a className="secondary mt-2" href={mapsDirectionsUrl(onwardTarget, entrance, 'walk')} target="_blank" rel="noreferrer">Walk from parking to destination ↗</a>}
+        </section>
+    );
 
     const districtList = districtsState.data || VIDARBHA_DISTRICTS;
     const showDropdown = suggestOpen && (q.trim().length >= 2 || recentSearches.length > 0);
     const activeItems = q.trim().length >= 2 ? suggestions : recentSearches;
 
     return (
-        <div className={'public-shell ' + (full ? 'public-full' : '')}>
+        <div className={'public-shell map-first ' + (full ? 'public-full' : '')}>
             <Header />
             <section className="finder-controls">
-                <div className="intro">
-                    <h1>Smart Parking Across Vidarbha</h1>
-                    <p className="muted">Verified municipal &amp; registered business parking across all 11 Vidarbha districts.</p>
-                </div>
-
+                <button type="button" className="secondary map-full-toggle" onClick={() => setFull(x => !x)}>{full ? 'Exit full screen' : 'Full screen'}</button>
                 <form onSubmit={search} className="search-form">
                     <input
                         aria-label="Search destination across Vidarbha"
@@ -412,19 +485,19 @@ export function PublicHome() {
                         value={q}
                         onFocus={() => setSuggestOpen(true)}
                         onBlur={() => setTimeout(() => setSuggestOpen(false), 160)}
-                        onChange={e => { searchInput.current = true; setSuggestOpen(true); setSearchError(null); setQ(e.target.value); }}
+                        onChange={e => { locationRequest.current++; setGpsBusy(false); searchInput.current = true; setSuggestOpen(true); setSearchError(null); setQ(e.target.value); }}
                         onKeyDown={e => {
                             if (!activeItems.length) return;
                             if (e.key === 'ArrowDown') { e.preventDefault(); setSuggestOpen(true); setActiveSuggest(i => (i + 1) % activeItems.length); }
                             else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveSuggest(i => i <= 0 ? activeItems.length - 1 : i - 1); }
                             else if (e.key === 'Enter' && activeSuggest >= 0 && activeItems[activeSuggest]) { e.preventDefault(); choose(activeItems[activeSuggest]); }
                         }}
-                        placeholder="Search city, taluka, landmark, station, or shop (English / मराठी)"
+                        placeholder="Search a place or parking"
                         required
                         minLength={2}
                     />
                     <button className="primary" disabled={searching}>{searching ? 'Searching…' : 'Search'}</button>
-                    <button type="button" className="secondary" onClick={gps}>◎ GPS</button>
+                    <button type="button" className="secondary" disabled={gpsBusy} onClick={gps}>{gpsBusy ? 'Locating…' : '◎ GPS'}</button>
                 </form>
 
                 <ErrorNote error={searchError} />
@@ -475,9 +548,9 @@ export function PublicHome() {
                     </div>
                 )}
 
-                <div className="filters">
+                <details className="compact-filters"><summary>Filters</summary><div className="filters">
                     <Field label="District">
-                        <select value={district} onChange={e => { setDistrict(e.target.value); setTaluka(''); setTarget(null); setSelected(null); setPage(1); }}>
+                        <select value={district} onChange={e => { locationRequest.current++; setGpsBusy(false); setDistrict(e.target.value); setTaluka(''); setLocality(''); setTarget(null); setSelected(null); setOrigin(null); setPage(1); }}>
                             <option value="">All 11 Vidarbha districts</option>
                             {districtList.map(d => <option key={d.code} value={d.name}>{d.name}</option>)}
                         </select>
@@ -512,33 +585,22 @@ export function PublicHome() {
                         </select>
                     </Field>
 
-                    <button className={picking ? 'primary' : 'secondary'} onClick={() => setPicking(x => !x)}>
+                    <button className={picking ? 'primary' : 'secondary'} onClick={() => { locationRequest.current++; setGpsBusy(false); setPicking(x => !x); }}>
                         {picking ? 'Tap map to search' : 'Choose on map'}
                     </button>
 
                     {(target || district) && (
-                        <button className="secondary" onClick={() => { setTarget(null); setDistrict(''); setTaluka(''); setLocality(''); setQ(''); setSelected(null); setPage(1); setBbox(VIDARBHA_BBOX); }}>
+                        <button className="secondary" onClick={() => { locationRequest.current++; setGpsBusy(false); setTarget(null); setDistrict(''); setTaluka(''); setLocality(''); setQ(''); setSelected(null); setOrigin(null); setPage(1); setBbox(VIDARBHA_BBOX); }}>
                             Vidarbha overview
                         </button>
                     )}
 
-                    <button className="secondary" onClick={() => setFull(x => !x)}>
-                        {full ? 'Exit full screen' : '⛶ Full screen map'}
-                    </button>
+
                 </div>
 
-                {!target && !district && (
-                    <div className="district-strip" aria-label="Quick select Vidarbha district">
-                        {districtList.map(d => (
-                            <button key={d.code} type="button" className="district-chip" onClick={() => { setDistrict(d.name); setPage(1); }}>
-                                {d.name}
-                            </button>
-                        ))}
-                    </div>
-                )}
-
+                </details>
                 <details className="advanced-filters">
-                    <summary>More filters · eligibility, fees &amp; visit preferences</summary>
+                    <summary>More filters</summary>
                     <div className="toolbar">
                         <Field label="Locality">
                             <input value={locality} placeholder="e.g. Sitabuldi" onChange={e => { setLocality(e.target.value); setPage(1); }} />
@@ -594,6 +656,7 @@ export function PublicHome() {
                         <button className="secondary sheet-button" onClick={() => setSheet(x => !x)}>{sheet ? 'Collapse' : 'Show results'}</button>
                         <span className="muted desktop-count">{records.length} results</span>
                     </div>
+                    {target && !selected && <small className="muted">Distances from {distanceSource}{target.source === 'gps' && target.accuracy != null ? ' · GPS ±' + formatDistance(target.accuracy) : ''}</small>}
 
                     <div className="sheet-content">
                         {selected ? (
@@ -604,22 +667,9 @@ export function PublicHome() {
                                         <ParkingInfo p={{
                                             ...p,
                                             ...Object.fromEntries(['distanceMeters', 'score', 'estimatedWalkingMeters', 'estimatedWalkingMinutes', 'recommendationReason', 'visitPermission', 'recommendedVehicle', 'businessName'].map(k => [k, selected[k] ?? p[k]]))
-                                        }} />
+                                        }} navigation={directions} distanceSource={distanceSource} />
                                     )}
                                 </State>
-                                {target && !selected.isDemo && (selected.permission?.allowed !== false || selected.visitPermission?.allowed) && (
-                                    <section className="panel mt-3">
-                                        <button className="secondary" disabled={routeBusy} onClick={previewRoute}>{routeBusy ? 'Calculating…' : 'Preview drive + walk'}</button>
-                                        <ErrorNote error={routeError} />
-                                        {route && (
-                                            <>
-                                                <p>Drive: {(route.drive.distanceMeters / 1000).toFixed(1)} km · {Math.ceil(route.drive.durationSeconds / 60)} min</p>
-                                                <p>Walk: {Math.round(route.walk.distanceMeters)} m · {Math.ceil(route.walk.durationSeconds / 60)} min</p>
-                                            </>
-                                        )}
-                                        <a className="secondary mt-2" href={`https://www.google.com/maps/dir/?api=1&origin=${selected.entrance?.coordinates[1]},${selected.entrance?.coordinates[0]}&destination=${target.lat},${target.lng}&travelmode=walking`} target="_blank" rel="noreferrer">Walk to destination ↗</a>
-                                    </section>
-                                )}
                                 <Link className="text-brand underline block mt-2" to={'/parking/' + selected._id}>Open details page</Link>
                             </>
                         ) : (
@@ -633,13 +683,13 @@ export function PublicHome() {
                                                     <b>{p.name}</b>
                                                     {p.businessName && <small>{p.businessName}</small>}
                                                     <small>
-                                                        {p.distanceMeters != null ? `${Math.round(p.distanceMeters)} m away · ` : ''}
+                                                        {p.distanceMeters != null ? `${formatDistance(p.distanceMeters)} straight-line · ` : ''}
                                                         {p.vehicleTypes?.join(' / ')} · {p.ownershipType === 'BUSINESS' ? 'Business' : 'Government'}
                                                     </small>
                                                     <small>{p.isDemo ? 'Demo, not verified' : [p.locality, p.district].filter(Boolean).join(', ') || p.address}</small>
                                                     {p.score != null && (
                                                         <small className="score-chip">
-                                                            {p.score}/100 · ~{p.estimatedWalkingMinutes} min walk · {Object.entries(r.meta.categories || {}).filter(([, id]) => id === p._id).map(([k]) => ({
+                                                            {p.score}/100 · ~{p.estimatedWalkingMinutes} min estimated walk · {Object.entries(r.meta.categories || {}).filter(([, id]) => id === p._id).map(([k]) => ({
                                                                 best: 'Best overall', closest: 'Closest', budget: 'Budget friendly',
                                                                 accessible: 'Accessible', bike: 'Two-wheelers', planned: 'Planned visit'
                                                             })[k]).join(' / ')}
@@ -679,7 +729,7 @@ export function PublicHome() {
                         origin={origin}
                         districts={districtList}
                         selectedDistrict={district}
-                        onSelectDistrict={name => { setDistrict(name); setTarget(null); setSelected(null); setPage(1); }}
+                        onSelectDistrict={name => { locationRequest.current++; setGpsBusy(false); setDistrict(name); setTaluka(''); setLocality(''); setTarget(null); setSelected(null); setOrigin(null); setPage(1); }}
                     />
                 </div>
             </main>
@@ -719,7 +769,7 @@ export function About() {
                     <h2>How to use the map</h2>
                     <p>Select any district or search for cities, towns, talukas, stations, landmarks, or registered businesses in English or Marathi. Choose a radius, ownership filter, eligibility, and vehicle type, inspect regulations, and navigate to the registered entrance.</p>
                     <h2>Shop Owner participation</h2>
-                    <p>Authorized shops, malls, hospitals, hotels, and private operators can register parking facilities through the <Link className="text-brand underline" to="/owner/register">Shop Owner Portal</Link>. Every parking facility requires Traffic Police safety verification and Regional Admin publication before appearing publicly.</p>
+                    <p>Authorized shops, malls, hospitals, hotels, and private operators can register parking facilities through the <Link className="text-brand underline" to="/owner/register">Shop Owner Portal</Link>. Parking facilities require authority approval and NMC Admin publication before appearing publicly.</p>
                     <h2>Limitations and privacy</h2>
                     <p>No real-time vacancy, reservations, or payments. Verification does not imply government endorsement of an associated commercial business. GPS is used locally for your search and not stored as public location history. Demo records are illustrative only.</p>
                     <div className="flex gap-2 flex-wrap">

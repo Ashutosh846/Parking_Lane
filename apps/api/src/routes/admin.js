@@ -8,13 +8,13 @@ import {
     R, fail, ownerStatuses, surveyAssignmentStatuses,
     jurisdictionFilter, inJurisdiction, assertJurisdiction
 } from '../services/domain.js';
-import { parse, id, account, areaInput, pagination, password } from '../services/validation.js';
+import { parse, id, account, areaInput, pagination, password, adminOwnerInput } from '../services/validation.js';
 import { roles } from '../middleware/auth.js';
 import { wrap, ok, list, must, escapeRegex } from '../middleware/http.js';
 import { transaction } from '../config/db.js';
 import { audit } from '../services/audit.js';
 import { safeUser } from './auth.js';
-import { resolveDistrict, isInsideVidarbha } from '../services/vidarbha.js';
+import { resolveDistrict, isInsideVidarbha, findDistrictForPoint } from '../services/vidarbha.js';
 import { initVidarbhaGeography } from '../services/vidarbha-db.js';
 import { downloadImage } from '../services/storage.js';
 import { config } from '../config/env.js';
@@ -250,8 +250,8 @@ adminRoutes.get('/owners', admin, wrap(async (req, res) => {
         q: z.string().max(100).optional()
     }).strict(), req.query);
 
-    const bizFilter = { ...jurisdictionFilter(req.user) };
-    if (q.district) bizFilter.district = q.district;
+    const scope = jurisdictionFilter(req.user);
+    const bizFilter = q.district ? { $and: [scope, { district: q.district }] } : scope;
     const matchedBusinesses = await Business.find(bizFilter).lean();
     const bizByOwner = new Map();
     for (const b of matchedBusinesses) {
@@ -265,7 +265,7 @@ adminRoutes.get('/owners', admin, wrap(async (req, res) => {
     if (q.q) userFilter.$or = ['name', 'email', 'phone'].map(k => ({ [k]: { $regex: escapeRegex(q.q), $options: 'i' } }));
 
     const j = req.user.jurisdiction;
-    if (j && j.level && j.level !== 'REGION') {
+    if (q.district || (j && j.level && j.level !== 'REGION')) {
         userFilter._id = { $in: [...bizByOwner.keys()] };
     }
 
@@ -276,6 +276,40 @@ adminRoutes.get('/owners', admin, wrap(async (req, res) => {
         businesses: bizByOwner.get(String(u._id)) || []
     }));
     ok(res, data, a.meta);
+}));
+
+adminRoutes.post('/owners', admin, wrap(async (req, res) => {
+    const b = parse(adminOwnerInput, req.body);
+    const dist = resolveDistrict(b.district);
+    if (!dist) fail(422, 'INVALID_DISTRICT', 'Select a valid Vidarbha district');
+    assertJurisdiction(req.user, { division: dist.division, district: dist.name, taluka: b.taluka });
+    if (b.location) {
+        const [lng, lat] = b.location.coordinates;
+        const located = findDistrictForPoint(lat, lng);
+        if (!isInsideVidarbha(lat, lng) || (located && located.name !== dist.name))
+            fail(422, 'INVALID_LOCATION', 'Business pin must be in the selected district');
+    }
+    const passwordHash = await argon2.hash(b.temporaryPassword, { type: argon2.argon2id });
+    const result = await transaction(async s => {
+        const now = new Date(), actorId = req.user._id;
+        const history = { action: 'ADMIN_CREATED', status: 'PENDING_VERIFICATION', actorId, comment: 'Administrator confirmed authorization to create account; owner declaration not yet recorded', at: now };
+        const [u] = await User.create([{
+            name: b.name, email: b.email, phone: b.phone, passwordHash,
+            role: R.O, areaIds: [], createdBy: actorId, ownerStatus: 'PENDING_VERIFICATION',
+            declarationAccepted: false, mustChangePassword: true, ownerVerification: { history: [history] }
+        }], { session: s });
+        const [biz] = await Business.create([{
+            ownerId: u._id, name: b.businessName, category: b.businessCategory, address: b.businessAddress,
+            division: dist.division, district: dist.name, taluka: b.taluka, city: b.city, locality: b.locality,
+            ward: b.ward, location: b.location, phone: b.phone, email: b.email, website: b.website,
+            verificationStatus: 'PENDING_VERIFICATION', declarationAccepted: false, history: [history]
+        }], { session: s });
+        u.businessIds = [biz._id];
+        await u.save({ session: s });
+        await audit(req, s, 'USER', u._id, 'OWNER_ADMIN_CREATED', { district: dist.name, businessId: biz._id, authorizationConfirmed: true }, null, dist.name);
+        return { user: safeUser(u), business: biz };
+    });
+    ok(res, result, null, 201);
 }));
 
 const ownerTransitions = {
@@ -301,6 +335,7 @@ adminRoutes.post('/owners/:id/:action', admin, wrap(async (req, res, next) => {
         if (businesses.length && !businesses.some(biz => inJurisdiction(req.user, biz))) {
             fail(403, 'JURISDICTION_DENIED', 'Shop Owner businesses lie outside your jurisdiction');
         }
+        if (['approve', 'restore'].includes(act) && u.declarationAccepted === false) fail(422, 'DECLARATION_REQUIRED', 'The owner must confirm their authorization declaration in My Business before activation');
         const cur = u.ownerStatus || 'PENDING_VERIFICATION';
         if (!rule.from.includes(cur)) fail(409, 'INVALID_STATE', `Cannot ${act} owner in ${cur} state`);
 

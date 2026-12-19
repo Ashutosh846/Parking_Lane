@@ -1,14 +1,16 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom';
-import { AuthProvider, Guard, StaffLayout, Login, Profile } from './Auth';
+import { AuthProvider, Guard, StaffLayout, Login, Profile, useAuth } from './Auth';
 import { PublicHome, PublicDetail, About } from './Public';
 import { Dashboard, ParkingList, ParkingDetail, SurveyPage, RevisionsQueue } from './Staff';
 import { Users, Areas, AuditPage, OwnersAdmin, AssignmentsAdmin } from './Admin';
 import { OwnerLogin, OwnerRegister, OwnerLayout, OwnerRoutes } from './Owner';
 import { R, ToastProvider } from './ui';
+import { staffLandingPath } from './staff-navigation';
 import { Reports, Analytics, CodePage, ReportTracking } from './Extensions';
 import './styles.css';
+import './map-first.css';
 
 function Message({ code }) {
     return (
@@ -20,6 +22,16 @@ function Message({ code }) {
             </div>
         </main>
     );
+}
+
+function StaffIndex() {
+    const { user } = useAuth();
+    return <Navigate to={staffLandingPath(user)} replace />;
+}
+
+function StaffDashboard() {
+    const { user } = useAuth();
+    return user.role === R.A ? <Navigate to={staffLandingPath(user)} replace /> : <Dashboard />;
 }
 
 function App() {
@@ -42,14 +54,14 @@ function App() {
 
                         <Route path="/staff/login" element={<Login />} />
                         <Route path="/staff" element={<Guard><StaffLayout /></Guard>}>
-                            <Route index element={<Navigate to="dashboard" replace />} />
-                            <Route path="dashboard" element={<Dashboard />} />
+                            <Route index element={<StaffIndex />} />
+                            <Route path="dashboard" element={<StaffDashboard />} />
                             <Route path="parking" element={<ParkingList key="parking" />} />
                             <Route path="parking/new" element={<Guard roles={[R.A, R.S]}><SurveyPage /></Guard>} />
                             <Route path="parking/:id" element={<ParkingDetail />} />
                             <Route path="parking/:id/edit" element={<Guard roles={[R.A, R.S]}><SurveyPage /></Guard>} />
-                            <Route path="reviews" element={<Guard roles={[R.T]}><ParkingList key="reviews" reviews /></Guard>} />
-                            <Route path="reviews/:id" element={<Guard roles={[R.T]}><ParkingDetail /></Guard>} />
+                            <Route path="reviews" element={<Guard roles={[R.A, R.T]}><ParkingList key="reviews" reviews /></Guard>} />
+                            <Route path="reviews/:id" element={<Guard roles={[R.A, R.T]}><ParkingDetail /></Guard>} />
                             <Route path="revisions" element={<Guard roles={[R.A, R.T]}><RevisionsQueue /></Guard>} />
                             <Route path="owners" element={<Guard roles={[R.A]}><OwnersAdmin /></Guard>} />
                             <Route path="areas" element={<Guard roles={[R.A]}><Areas /></Guard>} />

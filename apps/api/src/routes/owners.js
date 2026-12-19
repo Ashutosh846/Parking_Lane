@@ -145,11 +145,26 @@ protectedOwner.patch('/profile', wrap(async (req, res) => {
     ok(res, safeUser(u));
 }));
 
+protectedOwner.post('/businesses/:id/declaration', wrap(async (req, res) => {
+    parse(z.object({ accepted: z.literal(true) }).strict(), req.body);
+    const biz = await transaction(async s => {
+        const biz = must(await Business.findOne({ _id: parse(id, req.params.id), ownerId: req.user._id }).session(s));
+        if (!biz.declarationAccepted) {
+            biz.declarationAccepted = true;
+            await biz.save({ session: s });
+            await audit(req, s, 'BUSINESS', biz._id, 'OWNER_DECLARATION_ACCEPTED', { district: biz.district }, null, biz.district);
+        }
+        await User.updateOne({ _id: req.user._id }, { $set: { declarationAccepted: true } }, { session: s });
+        return biz;
+    });
+    ok(res, biz);
+}));
+
 protectedOwner.get('/dashboard', wrap(async (req, res) => {
     const scope = { ownershipType: 'BUSINESS', ownerId: req.user._id };
     const [parkings, businesses] = await Promise.all([
         Parking.find(scope).select('status capacity updatedAt').lean(),
-        Business.find({ ownerId: req.user._id }).select('name verificationStatus district').lean()
+        Business.find({ ownerId: req.user._id }).select('name verificationStatus district declarationAccepted').lean()
     ]);
     const counts = {};
     let carCapacity = 0, bikeCapacity = 0, totalCapacity = 0, lastUpdated = null;

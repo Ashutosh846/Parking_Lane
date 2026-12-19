@@ -35,6 +35,7 @@ export const safeUser = u => ({
     jurisdiction: u.jurisdiction,
     assignedDistricts: u.assignedDistricts,
     ownerStatus: u.ownerStatus,
+    declarationAccepted: u.declarationAccepted,
     businessIds: u.businessIds,
     isActive: u.isActive,
     mustChangePassword: u.mustChangePassword

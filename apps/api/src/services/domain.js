@@ -68,10 +68,10 @@ export function roleScope(u) {
 
 export const rules = {
     submit: { roles: [R.A, R.S, R.O], from: ['DRAFT', 'RETURNED'], to: 'SUBMITTED' },
-    review: { roles: [R.T], from: ['SUBMITTED'], to: 'UNDER_REVIEW' },
-    approve: { roles: [R.T], from: ['UNDER_REVIEW'], to: 'APPROVED' },
-    return: { roles: [R.T], from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'RETURNED', reason: true },
-    reject: { roles: [R.T], from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'REJECTED', reason: true },
+    review: { roles: [R.T, R.A], from: ['SUBMITTED'], to: 'UNDER_REVIEW' },
+    approve: { roles: [R.T, R.A], from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'APPROVED' },
+    return: { roles: [R.T, R.A], from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'RETURNED', reason: true },
+    reject: { roles: [R.T, R.A], from: ['SUBMITTED', 'UNDER_REVIEW'], to: 'REJECTED', reason: true },
     publish: { roles: [R.A], from: ['APPROVED'], to: 'PUBLISHED' },
     flag: { roles: [R.A, R.T], from: ['PUBLISHED'], to: 'PUBLISHED', reason: true },
     suspend: { roles: [R.T, R.A], from: ['PUBLISHED'], to: 'SUSPENDED', reason: true },
@@ -79,7 +79,27 @@ export const rules = {
     reopen: { roles: [R.A], from: ['APPROVED', 'PUBLISHED', 'INACTIVE', 'DEACTIVATED', 'REJECTED', 'SUSPENDED'], to: 'DRAFT', reason: true }
 };
 
-export const allowedActions = (u, p) => Object.keys(rules).filter(k => rules[k].roles.includes(u.role) && rules[k].from.includes(p.status));
+// Only the authenticated NMC creator of a government record qualifies.
+export const isAdminOwnParking = (u, p) => Boolean(
+    u?.role === R.A && u._id && p?.createdBy &&
+    String(u._id) === String(p.createdBy) && p.ownershipType === 'GOVERNMENT' &&
+    inJurisdiction(u, p)
+);
+export const isOwnAdminPending = (u, p) =>
+    isAdminOwnParking(u, p) && ['SUBMITTED', 'UNDER_REVIEW'].includes(p.status);
+
+function actionStateAllowed(u, p, action) {
+    // Traffic Police retain their review-before-approval workflow.
+    if (action === 'approve' && p.status === 'SUBMITTED' && u.role !== R.A) return false;
+    // Recover older NMC-created records with automatic approval before publication.
+    if (action === 'publish' && isOwnAdminPending(u, p)) return true;
+    return rules[action].from.includes(p.status);
+}
+
+export const allowedActions = (u, p) => Object.keys(rules).filter(k =>
+    rules[k].roles.includes(u.role) && actionStateAllowed(u, p, k) &&
+    !(isOwnAdminPending(u, p) && ['review', 'approve'].includes(k))
+);
 
 export function transition(u, p, action, version, reason) {
     const r = rules[action];
@@ -89,11 +109,11 @@ export function transition(u, p, action, version, reason) {
         fail(403, 'OWNER_UNVERIFIED', 'Account verification required before submitting parking');
     if (p.version !== version)
         fail(409, 'STALE_VERSION', 'Reload the changed record');
-    if (!r.from.includes(p.status))
+    if (!actionStateAllowed(u, p, action))
         fail(409, 'INVALID_STATE', 'Action not allowed in current state');
     if (r.reason && !reason?.trim())
         fail(422, 'REASON_REQUIRED', 'A reason is required');
-    if (action === 'publish' && p.approvedVersion !== p.version)
+    if (action === 'publish' && !isOwnAdminPending(u, p) && p.approvedVersion !== p.version)
         fail(409, 'APPROVAL_STALE', 'Approval is no longer current');
     return r.to;
 }

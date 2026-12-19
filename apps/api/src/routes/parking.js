@@ -125,7 +125,7 @@ for (const [act, rule] of Object.entries(rules)) {
     }));
 }
 
-parkingRoutes.get('/reviews', roles(R.T), wrap(async (req, res) => {
+parkingRoutes.get('/reviews', roles(R.A, R.T), wrap(async (req, res) => {
     const q = parse(pagination.extend({
         areaId: id.optional(),
         district: z.string().max(80).optional(),

@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { useAuth } from './Auth';
 import { api, get, send, qs } from './api';
-import { MapEditor } from './Map';
+import { MapEditor, PointPicker } from './Map';
 import {
     ErrorNote, Field, Title, State, PageNav, Status, useLoad, fmtDate,
-    R, statusLabel, ownerStatuses, VIDARBHA_DISTRICTS, useToast
+    R, statusLabel, ownerStatuses, VIDARBHA_DISTRICTS, businessCategories, useToast
 } from './ui';
 
 const staffRoleOptions = [R.A, R.T, R.S];
@@ -150,7 +152,7 @@ export function Users() {
                     <Field label="Role">
                         <select value={role} onChange={e => { setRole(e.target.value); setPage(1); }}>
                             <option value="">All roles</option>
-                            {Object.values(R).map(r => <option key={r} value={r}>{statusLabel(r)}</option>)}
+                            {staffRoleOptions.map(r => <option key={r} value={r}>{statusLabel(r)}</option>)}
                         </select>
                     </Field>
                     <Field label="Account status">
@@ -331,7 +333,58 @@ export function Areas() {
     );
 }
 
+function CreateOwner({ onSaved, onCancel }) {
+    const { user } = useAuth();
+    const j = user.jurisdiction;
+    const districts = VIDARBHA_DISTRICTS.filter(d => !j?.level || j.level === 'REGION' ||
+        (j.level === 'DIVISION' && j.divisions?.includes(d.division)) ||
+        (['DISTRICT','MUNICIPALITY'].includes(j.level) && j.districts?.includes(d.name)) ||
+        (j.level === 'TALUKA' && (!j.districts?.length || j.districts.includes(d.name))));
+    const [f, setF] = useState({ name:'', email:'', phone:'', temporaryPassword:'', businessName:'', businessCategory:'SHOP', businessAddress:'', district:districts[0]?.name || '', taluka:'', city:'', locality:'', location:null, authorizationConfirmed:false });
+    const [busy, setBusy] = useState(false), [error, setError] = useState(null), [showMap, setShowMap] = useState(false);
+    const set = (key, value) => setF(x => ({ ...x, [key]: value }));
+    async function submit(e) {
+        e.preventDefault(); setBusy(true); setError(null);
+        try {
+            const payload = Object.fromEntries(Object.entries(f).filter(([,v]) => v !== '' && v !== null));
+            await send('/staff/owners', 'POST', payload);
+            onSaved();
+        } catch (err) { setError(err); } finally { setBusy(false); }
+    }
+    return <section className="panel owner-create">
+        <div className="flex justify-between items-center gap-2"><h2>Add shop owner</h2><button type="button" className="secondary" onClick={onCancel} disabled={busy}>Cancel</button></div>
+        <p className="muted mt-2">Create an owner account and its first establishment. Verification is still required. The owner must change the temporary password on first sign-in.</p>
+        <form className="form-stack mt-4" onSubmit={submit}>
+            <h3>Account details</h3>
+            <div className="owner-form-grid">
+                <Field label="Full name"><input required minLength={2} value={f.name} onChange={e => set('name',e.target.value)} /></Field>
+                <Field label="Email"><input required type="email" value={f.email} onChange={e => set('email',e.target.value)} /></Field>
+                <Field label="Phone"><input required type="tel" minLength={8} maxLength={20} value={f.phone} onChange={e => set('phone',e.target.value)} /></Field>
+                <Field label="Temporary password (12+ characters)"><input required type="password" autoComplete="new-password" minLength={12} maxLength={128} value={f.temporaryPassword} onChange={e => set('temporaryPassword',e.target.value)} /></Field>
+            </div>
+            <h3>Establishment details</h3>
+            <div className="owner-form-grid">
+                <Field label="Business name"><input required minLength={2} value={f.businessName} onChange={e => set('businessName',e.target.value)} /></Field>
+                <Field label="Business category"><select value={f.businessCategory} onChange={e => set('businessCategory',e.target.value)}>{businessCategories.map(c => <option key={c} value={c}>{statusLabel(c)}</option>)}</select></Field>
+                <Field label="District"><select required value={f.district} onChange={e => setF(x => ({ ...x, district:e.target.value, taluka:'', location:null }))}><option value="">Select district</option>{districts.map(d => <option key={d.code} value={d.name}>{d.name}</option>)}</select></Field>
+                <Field label="Taluka">{j?.level === 'TALUKA' ? <select required value={f.taluka} onChange={e => set('taluka',e.target.value)}><option value="">Select taluka</option>{(j.talukas || []).map(t => <option key={t}>{t}</option>)}</select> : <input value={f.taluka} onChange={e => set('taluka',e.target.value)} />}</Field>
+                <Field label="City"><input value={f.city} onChange={e => set('city',e.target.value)} /></Field>
+                <Field label="Locality"><input value={f.locality} onChange={e => set('locality',e.target.value)} /></Field>
+            </div>
+            <Field label="Business address"><textarea required minLength={5} maxLength={500} value={f.businessAddress} onChange={e => set('businessAddress',e.target.value)} /></Field>
+            <button type="button" className="secondary" onClick={() => setShowMap(x => !x)}>{showMap ? 'Hide business map' : 'Set business pin (optional)'}</button>
+            {showMap && <PointPicker key={f.district} value={f.location} onChange={v => set('location',v)} initialCenter={districts.find(d => d.name === f.district)?.center} />}
+            <label className="check"><input type="checkbox" required checked={f.authorizationConfirmed} onChange={e => set('authorizationConfirmed',e.target.checked)} /> I have authorization to create this account for the owner.</label>
+            <ErrorNote error={error} />
+            {!districts.length && <p className="error">No districts are available within your assigned jurisdiction.</p>}
+            <button className="primary" disabled={busy || !districts.length || !f.authorizationConfirmed}>{busy ? 'Creating…' : 'Create shop owner'}</button>
+        </form>
+    </section>;
+}
+
 export function OwnersAdmin() {
+    const location = useLocation();
+    const [adding, setAdding] = useState(new URLSearchParams(location.search).get('add') === '1');
     const [statusFilter, setStatusFilter] = useState(''), [district, setDistrict] = useState(''), [page, setPage] = useState(1);
     const [reasonMap, setReasonMap] = useState({}), [docImg, setDocImg] = useState(null), [error, setError] = useState(null), [busy, setBusy] = useState(false);
     const toast = useToast();
@@ -350,7 +403,8 @@ export function OwnersAdmin() {
 
     return (
         <>
-            <Title title="Shop Owner Verification" subtitle="Verify establishment ownership & operating authorization within your jurisdiction" />
+            <div className="owner-page-header"><Title title="Shop owners" subtitle="Manage establishment accounts and verification" /><button type="button" className="primary" onClick={() => setAdding(x => !x)}>{adding ? 'Close form' : '+ Add shop owner'}</button></div>
+            {adding && <CreateOwner onCancel={() => setAdding(false)} onSaved={() => { setAdding(false); setStatusFilter(''); setDistrict(''); setPage(1); state.reload(); toast('Shop owner created. Share the temporary password securely.', 'success'); }} />}
             <ErrorNote error={error} />
             <section className="panel toolbar">
                 <Field label="Status">
@@ -376,7 +430,7 @@ export function OwnersAdmin() {
                 {r => (
                     <div className="form-stack">
                         {r.data.map(u => (
-                            <article className="panel form-stack" key={u._id}>
+                            <article className="panel form-stack owner-review-card" key={u._id}>
                                 <div className="flex justify-between items-center flex-wrap gap-2">
                                     <div>
                                         <h2>{u.name}</h2>
@@ -384,6 +438,7 @@ export function OwnersAdmin() {
                                     </div>
                                     <Status value={u.ownerStatus || 'PENDING_VERIFICATION'} />
                                 </div>
+                                {u.declarationAccepted === false && <p className="notice">Waiting for the owner to confirm their authorization in My Business.</p>}
                                 {u.businesses?.map(b => (
                                     <div key={b._id} className="notice">
                                         <b>{b.name}</b> ({statusLabel(b.category)}) · {b.address} · <b>{b.district}</b>
@@ -405,11 +460,11 @@ export function OwnersAdmin() {
                                 </Field>
                                 <div className="flex gap-2 flex-wrap">
                                     {['PENDING_VERIFICATION', 'RETURNED'].includes(u.ownerStatus) && <button className="secondary" disabled={busy} onClick={() => act(u._id, 'review')}>Start Review</button>}
-                                    {['PENDING_VERIFICATION', 'UNDER_REVIEW'].includes(u.ownerStatus) && <button className="primary" disabled={busy} onClick={() => act(u._id, 'approve')}>Approve &amp; Activate</button>}
+                                    {['PENDING_VERIFICATION', 'UNDER_REVIEW'].includes(u.ownerStatus) && <button className="primary" disabled={busy || u.declarationAccepted === false} onClick={() => act(u._id, 'approve')}>Approve &amp; Activate</button>}
                                     {['PENDING_VERIFICATION', 'UNDER_REVIEW'].includes(u.ownerStatus) && <button className="danger" disabled={busy} onClick={() => act(u._id, 'return')}>Return</button>}
                                     {['PENDING_VERIFICATION', 'UNDER_REVIEW'].includes(u.ownerStatus) && <button className="danger" disabled={busy} onClick={() => act(u._id, 'reject')}>Reject</button>}
                                     {['VERIFIED', 'ACTIVE'].includes(u.ownerStatus) && <button className="danger" disabled={busy} onClick={() => act(u._id, 'suspend')}>Suspend</button>}
-                                    {['SUSPENDED', 'RETURNED'].includes(u.ownerStatus) && <button className="secondary" disabled={busy} onClick={() => act(u._id, 'restore')}>Restore</button>}
+                                    {['SUSPENDED', 'RETURNED'].includes(u.ownerStatus) && <button className="secondary" disabled={busy || u.declarationAccepted === false} onClick={() => act(u._id, 'restore')}>Restore</button>}
                                 </div>
                             </article>
                         ))}

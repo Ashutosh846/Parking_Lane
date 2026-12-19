@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { onSession, refresh, login, logout, send, clearSession } from './api';
 import { Brand, ErrorNote, Field, R, Title, statusLabel, ThemeToggle } from './ui';
+import { staffLandingPath, staffNavigation } from './staff-navigation';
 
 const Context = createContext(null);
 export const useAuth = () => useContext(Context);
@@ -24,7 +25,7 @@ export function Login() {
 
     if (!loading && user) {
         if (user.role === R.O) return <Navigate to="/owner/dashboard" replace />;
-        return <Navigate to={user.mustChangePassword ? '/staff/profile' : '/staff/dashboard'} replace />;
+        return <Navigate to={staffLandingPath(user)} replace />;
     }
 
     async function submit(e) {
@@ -34,7 +35,7 @@ export function Login() {
         try {
             const u = await login(email, password);
             if (u.role === R.O) nav('/owner/dashboard', { replace: true });
-            else nav(u.mustChangePassword ? '/staff/profile' : '/staff/dashboard', { replace: true });
+            else nav(staffLandingPath(u), { replace: true });
         } catch (err) {
             setError(err);
         } finally {
@@ -46,7 +47,7 @@ export function Login() {
         <main className="login-screen">
             <section className="login-visual">
                 <Brand />
-                <div><h1>Better parking.<br />Clearer roads across Vidarbha.</h1><p>Regional &amp; municipal parking registration and verification workspace.</p></div>
+                <div><h1>Parking management</h1><p>Register and verify designated parking areas.</p></div>
                 <p>ParkLane · Vidarbha Authority</p>
             </section>
             <section className="login-body">
@@ -78,22 +79,6 @@ export function Guard({ roles, children }) {
     return children || <Outlet />;
 }
 
-const links = [
-    ['Overview', '/staff/dashboard', [R.A, R.T, R.S]],
-    ['Parking areas', '/staff/parking', [R.A, R.T, R.S]],
-    ['Add parking', '/staff/parking/new', [R.A, R.S]],
-    ['Review queue', '/staff/reviews', [R.T]],
-    ['Parking revisions', '/staff/revisions', [R.A, R.T]],
-    ['Shop Owners', '/staff/owners', [R.A]],
-    ['Survey areas', '/staff/areas', [R.A]],
-    ['Survey assignments', '/staff/assignments', [R.A, R.S]],
-    ['Citizen reports', '/staff/reports', [R.A]],
-    ['Analytics', '/staff/analytics', [R.A]],
-    ['Staff users', '/staff/users', [R.A]],
-    ['Audit history', '/staff/audit', [R.A, R.T, R.S]],
-    ['My profile', '/staff/profile', [R.A, R.T, R.S]]
-];
-
 export function StaffLayout() {
     const { user } = useAuth();
     const [open, setOpen] = useState(false), [error, setError] = useState(null);
@@ -114,21 +99,22 @@ export function StaffLayout() {
                 <Brand />
                 <span className="side-heading">AUTHORITY WORKSPACE</span>
                 <nav>
-                    {links
-                        .filter(([, p, r]) => r.includes(user.role) && (!user.mustChangePassword || p === '/staff/profile'))
+                    {staffNavigation(user)
                         .map(([l, p]) => <NavLink key={p} end={p === '/staff/parking'} to={p} onClick={() => setOpen(false)}>{l}</NavLink>)}
                 </nav>
                 <div className="sidebar-bottom">
                     <div>{user.name}</div>
-                    <small>{statusLabel(user.role)}</small>
-                    <small>{jLabel}</small>
+                    {user.role !== R.A && <>
+                        <small>{statusLabel(user.role)}</small>
+                        <small>{jLabel}</small>
+                    </>}
                     <button onClick={exit} className="secondary">Sign out</button>
                 </div>
             </aside>
             <section className="staff-main">
                 <header className="staff-header">
                     <button className="secondary menu-button" aria-label="Toggle menu" onClick={() => setOpen(x => !x)}>☰</button>
-                    <span className="muted">Vidarbha · Authority workspace ({jLabel})</span>
+                    <span className="muted">{user.role === R.A ? 'Authority workspace' : `Vidarbha · Authority workspace (${jLabel})`}</span>
                     <div className="flex gap-2">
                         <ThemeToggle />
                         <NavLink className="secondary" to="/" target="_blank">Public map ↗</NavLink>
@@ -141,7 +127,7 @@ export function StaffLayout() {
     );
 }
 
-export function Profile() {
+export function Profile({ loginPath = '/staff/login' }) {
     const { user } = useAuth();
     const nav = useNavigate();
     const [currentPassword, setCurrent] = useState(''), [newPassword, setNew] = useState(''), [confirm, setConfirm] = useState('');
@@ -155,7 +141,7 @@ export function Profile() {
         try {
             await send('/auth/password', 'PATCH', { currentPassword, newPassword });
             clearSession();
-            nav('/staff/login', { replace: true });
+            nav(loginPath, { replace: true });
         } catch (err) {
             setError(err);
         } finally {
