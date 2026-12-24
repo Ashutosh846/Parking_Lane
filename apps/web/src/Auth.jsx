@@ -3,6 +3,7 @@ import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-route
 import { onSession, refresh, login, logout, send, clearSession } from './api';
 import { Brand, ErrorNote, Field, R, Title, statusLabel, ThemeToggle } from './ui';
 import { staffLandingPath, staffNavigation } from './staff-navigation';
+import { signInAsDemoAdmin } from './demo-admin-login';
 
 const Context = createContext(null);
 export const useAuth = () => useContext(Context);
@@ -28,12 +29,11 @@ export function Login() {
         return <Navigate to={staffLandingPath(user)} replace />;
     }
 
-    async function submit(e) {
-        e.preventDefault();
+    async function signIn(request) {
         setBusy(true);
         setError(null);
         try {
-            const u = await login(email, password);
+            const u = await request();
             if (u.role === R.O) nav('/owner/dashboard', { replace: true });
             else nav(staffLandingPath(u), { replace: true });
         } catch (err) {
@@ -41,6 +41,15 @@ export function Login() {
         } finally {
             setBusy(false);
         }
+    }
+
+    function submit(e) {
+        e.preventDefault();
+        return signIn(() => login(email, password));
+    }
+
+    function quickLogin() {
+        return signIn(() => signInAsDemoAdmin(login));
     }
 
     return (
@@ -58,6 +67,9 @@ export function Login() {
                     <Field label="Email address"><input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required /></Field>
                     <Field label="Password"><input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></Field>
                     <button className="primary w-full" disabled={busy || loading}>{busy ? 'Signing in…' : 'Sign in'}</button>
+                    <button type="button" className="secondary w-full" disabled={busy || loading} onClick={quickLogin}>
+                        NMC Admin — Quick sign in
+                    </button>
                     <div className="flex justify-between text-sm mt-2">
                         <NavLink className="text-brand underline" to="/owner/login">Shop Owner login</NavLink>
                         <NavLink className="text-brand underline" to="/">Public map</NavLink>

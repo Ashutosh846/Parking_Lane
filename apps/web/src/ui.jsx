@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { currentLocationDirectionsUrl } from './navigation';
+import parkLaneLogo from './public/logo.jpeg';
 
 export const R = { A: 'NMC_ADMIN', T: 'TRAFFIC_POLICE', S: 'SURVEY_OFFICER', O: 'SHOP_OWNER' };
 export const statuses = ['DRAFT', 'SUBMITTED', 'APPROVED', 'PUBLISHED', 'INACTIVE', 'UNDER_REVIEW', 'RETURNED', 'REJECTED', 'SUSPENDED', 'DEACTIVATED'];
@@ -94,11 +95,11 @@ export function Status({ value }) {
     return <span className={'status ' + value?.toLowerCase()}>{statusLabel(value)}</span>;
 }
 
-export function Brand({ subtitle = 'VIDARBHA' }) {
+export function Brand({ subtitle = '' }) {
     return (
-        <Link to="/" className="brand">
-            <span className="brand-mark">P</span>
-            <span>ParkLane <small>{subtitle}</small></span>
+        <Link to="/" className="brand" aria-label={subtitle ? `ParkLane · ${subtitle} — Home` : 'ParkLane — Home'}>
+            <img className="brand-logo" src={parkLaneLogo} alt="ParkLane" width="1536" height="1024" />
+            {subtitle && <small>{subtitle}</small>}
         </Link>
     );
 }

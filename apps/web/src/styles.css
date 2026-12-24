@@ -32,3 +32,14 @@
 :root[data-theme=dark] .district-chip,:root[data-theme=dark] .suggest-cat{background:#1e293b;color:#e2e8f0;border-color:#475569}
 :root[data-theme=dark] .suggest-gps{background:#134e4a}
 :root[data-theme=dark] .suggestions mark{background:#0d9488;color:#fff}
+
+/* Shared ParkLane logo, using the supplied artwork without distortion. */
+.brand{flex-shrink:0;max-width:100%}
+.brand .brand-logo{display:block;width:auto;height:66px;max-width:100%;object-fit:contain;border-radius:7px;background:#fff}
+.sidebar .brand{flex-direction:column;align-items:flex-start;gap:4px}
+.sidebar .brand .brand-logo{height:98px}
+.login-visual .brand .brand-logo{height:110px}
+@media(max-width:600px){
+    .public-header .brand .brand-logo{height:54px}
+    .login-visual .brand .brand-logo{height:80px}
+}

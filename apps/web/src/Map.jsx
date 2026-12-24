@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { useGps } from './use-gps';
+import { satelliteConfig } from './satellite-config';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
@@ -29,7 +30,7 @@ function zoneColor(p) {
 const entranceIcon = L.divIcon({ className: 'entrance-icon', html: 'E', iconSize: [29, 29], iconAnchor: [14, 14] });
 const pointIcon = L.divIcon({ className: 'location-icon', html: '', iconSize: [18, 18], iconAnchor: [9, 9] });
 
-function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7) {
+function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7, { enableArcgis = false, layerControlPosition = 'topright' } = {}) {
     const m = L.map(node, { center, zoom, minZoom: 6, maxZoom: 19, zoomControl: false, preferCanvas: true });
     L.control.zoom({ position: 'bottomright' }).addTo(m);
     const street = L.tileLayer(import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -38,15 +39,16 @@ function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7) {
     });
     function track(layer) {
         let errors = 0;
-        layer.on('loading', () => { errors = 0; setTileState?.('loading'); });
-        layer.on('tileerror', () => { errors++; setTileState?.('error'); });
-        layer.on('load', () => setTileState?.(errors ? 'error' : 'ready'));
+        layer.on('loading', () => { errors = 0; if (m.hasLayer(layer)) setTileState?.('loading'); });
+        layer.on('tileerror', () => { errors++; if (m.hasLayer(layer)) setTileState?.('error'); });
+        layer.on('load', () => { if (m.hasLayer(layer)) setTileState?.(errors ? 'error' : 'ready'); });
         return layer;
     }
     track(street).addTo(m);
-    if (import.meta.env.VITE_SATELLITE_TILE_URL && import.meta.env.VITE_SATELLITE_ATTRIBUTION) {
-        const sat = track(L.tileLayer(import.meta.env.VITE_SATELLITE_TILE_URL, { maxZoom: 19, attribution: import.meta.env.VITE_SATELLITE_ATTRIBUTION }));
-        L.control.layers({ 'Street map': street, 'Satellite': sat }, null, { position: 'topright', collapsed: false }).addTo(m);
+    const imagery = satelliteConfig(import.meta.env, enableArcgis);
+    if (imagery) {
+        const sat = track(L.tileLayer(imagery.url, { maxZoom: 19, attribution: imagery.attribution }));
+        L.control.layers({ 'Street map': street, 'Satellite': sat }, null, { position: layerControlPosition, collapsed: false }).addTo(m);
     }
     return m;
 }
@@ -65,7 +67,7 @@ export function MapView({
     records = [], target, radius, selected, onSelect, onBounds, onPick,
     picking = false, fit = false, fullControl = true, routes, origin, demand,
     showLegend = true, districts = [], selectedDistrict = '', onSelectDistrict,
-    initialCenter, initialZoom
+    initialCenter, initialZoom, enableArcgis = false
 }) {
     const node = useRef(), map = useRef(), group = useRef(), boundaryGroup = useRef(), outer = useRef();
     const callbacks = useRef({});
@@ -73,7 +75,7 @@ export function MapView({
     const [tile, setTile] = useState('loading'), [full, toggle] = useFullScreen();
 
     useEffect(() => {
-        const m = map.current = init(node.current, setTile, initialCenter || VIDARBHA_CENTER, initialZoom || 7);
+        const m = map.current = init(node.current, setTile, initialCenter || VIDARBHA_CENTER, initialZoom || 7, { enableArcgis, layerControlPosition: fullControl ? 'topleft' : 'topright' });
         boundaryGroup.current = L.featureGroup().addTo(m);
         group.current = L.featureGroup().addTo(m);
         const emit = () => callbacks.current.onBounds?.(m.getBounds().toBBoxString());
@@ -279,15 +281,16 @@ export function MapView({
 export function ParkingMapPreview({ p }) {
     const node = useRef();
     const [failed, setFailed] = useState(false);
-    const satellite = Boolean(import.meta.env.VITE_SATELLITE_TILE_URL && import.meta.env.VITE_SATELLITE_ATTRIBUTION);
+    const imagery = satelliteConfig(import.meta.env, true);
+    const satellite = Boolean(imagery);
     useEffect(() => {
         setFailed(false);
         const m = L.map(node.current, { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, touchZoom: false, keyboard: false, attributionControl: true });
         let layer;
         const street = () => L.tileLayer(import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' });
         if (satellite) {
-            layer = L.tileLayer(import.meta.env.VITE_SATELLITE_TILE_URL, { maxZoom: 19, attribution: import.meta.env.VITE_SATELLITE_ATTRIBUTION });
-            layer.once('tileerror', () => { m.removeLayer(layer); street().addTo(m); setFailed(true); });
+            layer = L.tileLayer(imagery.url, { maxZoom: 19, attribution: imagery.attribution });
+            layer.once('tileerror', () => { if (m.hasLayer(layer)) { m.removeLayer(layer); street().addTo(m); setFailed(true); } });
         } else layer = street();
         layer.addTo(m);
         const g = L.featureGroup().addTo(m);
@@ -299,10 +302,10 @@ export function ParkingMapPreview({ p }) {
         obs.observe(node.current);
         return () => { obs.disconnect(); m.remove(); };
     }, [p._id, p.boundary, p.entrance, satellite]);
-    return <figure className="parking-map-preview"><div ref={node} aria-label="Mapped parking area" /><figcaption>{satellite && !failed ? 'Satellite imagery · mapped parking boundary' : 'Street map · mapped parking boundary (satellite unavailable)'}</figcaption></figure>;
+    return <figure className="parking-map-preview"><div ref={node} aria-label="Mapped parking area" /><figcaption>{satellite && !failed ? 'Satellite imagery · mapped parking boundary' : failed ? 'Street map · mapped parking boundary (satellite unavailable)' : 'Street map · mapped parking boundary'}</figcaption></figure>;
 }
 
-export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false, areaBoundary, initialCenter }) {
+export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false, areaBoundary, initialCenter, enableArcgis = false }) {
     const node = useRef(), map = useRef(), tools = useRef(), callback = useRef(onChange), placingRef = useRef(''), gpsLayer = useRef(), areaLayer = useRef();
     callback.current = onChange;
     const gps = useGps();
@@ -312,7 +315,7 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
     useEffect(() => {
         const startCenter = entrance?.coordinates ? [entrance.coordinates[1], entrance.coordinates[0]] : (initialCenter || VIDARBHA_CENTER);
         const startZoom = entrance?.coordinates ? 17 : (initialCenter ? 12 : 7);
-        const m = map.current = init(node.current, setTile, startCenter, startZoom);
+        const m = map.current = init(node.current, setTile, startCenter, startZoom, { enableArcgis });
         const g = L.featureGroup().addTo(m);
         let pins = {}, history = [], index = -1, restoring = false;
 
