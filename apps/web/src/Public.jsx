@@ -716,6 +716,7 @@ export function PublicHome() {
 
                 <div className="map-area">
                     <MapView
+                        enableArcgis
                         records={records}
                         target={target}
                         radius={target ? radius : undefined}
@@ -749,7 +750,7 @@ export function PublicDetail() {
                     {p => (
                         <div className="detail-grid">
                             <section className="panel"><ParkingInfo p={p} /></section>
-                            <MapView records={[p]} fit />
+                            <MapView records={[p]} fit enableArcgis />
                         </div>
                     )}
                 </State>
