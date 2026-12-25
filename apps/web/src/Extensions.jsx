@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useId } from 'react';
 import { Link, useParams, Navigate } from 'react-router-dom';
 import { get, api, send, qs } from './api';
 import { Title, Field, State, useLoad, ErrorNote, PageNav, Status, fmtDate, VIDARBHA_DISTRICTS } from './ui';
@@ -7,6 +7,7 @@ import { MapView, PointPicker } from './Map';
 import { useAuth } from './Auth';
 import { R } from './ui';
 import { prepareImage } from './prepare-image';
+import { PUBLIC_MAP_CENTER } from './public-map-location';
 
 const statuses = ['SUBMITTED', 'UNDER_REVIEW', 'ASSIGNED', 'RESOLVED', 'REJECTED', 'DUPLICATE'];
 const label = s => s.replaceAll('_', ' ').toLowerCase().replace(/^./, x => x.toUpperCase());
@@ -22,17 +23,51 @@ const nextStatuses = {
     RESOLVED:[], REJECTED:[], DUPLICATE:[]
 };
 
-export function ReportForm({ parkingId, expanded = false }) {
+// Keep the visitor on the current map and mount a fresh form for each report.
+export function ReportForm({ parkingId, expanded = false, initialCenter = PUBLIC_MAP_CENTER, triggerClassName = 'secondary' }) {
+    const [open, setOpen] = useState(expanded);
+    const trigger = useRef(null);
+    const close = () => { setOpen(false); requestAnimationFrame(() => trigger.current?.focus()); };
+    return <>
+        <button ref={trigger} type="button" className={triggerClassName} onClick={() => setOpen(true)} aria-haspopup="dialog">Report blocked entrance</button>
+        {open && <BlockedEntranceDialog parkingId={parkingId} initialCenter={initialCenter} onClose={close} />}
+    </>;
+}
+
+function BlockedEntranceDialog({ parkingId, initialCenter, onClose }) {
+    const dialog = useRef(null), fileInput = useRef(null);
+    const titleId = useId();
     const [description, setDescription] = useState('');
     const [contact, setContact] = useState('');
     const [consent, setConsent] = useState(false);
     const [gps, setGps] = useState(null);
     const location = useGps();
+    const [waitingForGps, setWaitingForGps] = useState(false);
+    useEffect(() => { if (!location.busy) setWaitingForGps(false); }, [location.busy]);
     const [mapOpen, setMapOpen] = useState(false);
     const locationVersion = useRef(0);
     const [source, setSource] = useState(null);
     const [accuracy, setAccuracy] = useState(null);
     const [lat, lng] = gps ? [gps.coordinates[1], gps.coordinates[0]] : [null, null];
+    const [website, setWebsite] = useState('');
+    const [file, setFile] = useState(null);
+    const [preview, setPreview] = useState(null);
+    const [uploadError, setUploadError] = useState(null);
+    const [error, setError] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [receipt, setReceipt] = useState(null);
+    useEffect(() => {
+        const el = dialog.current;
+        if (!el.open) el.showModal();
+        return () => { if (el.open) el.close(); };
+    }, []);
+    useEffect(() => {
+        if (!file) { setPreview(null); return; }
+        const url = URL.createObjectURL(file);
+        setPreview(url);
+        return () => URL.revokeObjectURL(url);
+    }, [file]);
+
     const address = useLoad(async () => {
         if (lat === null) return null;
         const r = await get('/public/location-details?' + qs({ lat, lng }));
@@ -41,21 +76,37 @@ export function ReportForm({ parkingId, expanded = false }) {
     const details = address.data?.requestedLat === lat && address.data?.requestedLng === lng ? address.data : null;
     function attachGps() {
         const request = ++locationVersion.current;
+        setWaitingForGps(true);
         location.locate(p => {
             if (request !== locationVersion.current) return;
             setGps({type:'Point',coordinates:[p.coords.longitude,p.coords.latitude]});
-            setSource('Browser GPS'); setAccuracy(p.coords.accuracy);
+            setSource('Browser GPS'); setAccuracy(p.coords.accuracy); setWaitingForGps(false);
+            setMapOpen(true);
         });
     }
-    const [website, setWebsite] = useState('');
-    const [file, setFile] = useState(null);
-    const [uploadError, setUploadError] = useState(null);
-    const [error, setError] = useState(null);
-    const [busy, setBusy] = useState(false);
-    const [receipt, setReceipt] = useState(null);
-
+    function selectPoint(pt) {
+        if (busy) return;
+        locationVersion.current++; setWaitingForGps(false);
+        setGps(pt); setSource('Map-selected point'); setAccuracy(null);
+    }
+    function clearPhoto() {
+        setFile(null);
+        if (fileInput.current) fileInput.current.value = '';
+    }
+    function choosePhoto(e) {
+        const chosen = e.target.files?.[0];
+        if (!chosen) return;
+        if (!['image/jpeg','image/png','image/webp'].includes(chosen.type) || chosen.size > 10 * 1024 * 1024) {
+            setError(new Error('Choose a JPEG, PNG or WebP photo up to 10 MB.'));
+            e.target.value = '';
+            return;
+        }
+        setError(null); setFile(chosen);
+    }
     async function submit(e) {
         e.preventDefault();
+        if (busy || waitingForGps) return;
+        locationVersion.current++;
         setBusy(true);
         setError(null);
         try {
@@ -63,7 +114,8 @@ export function ReportForm({ parkingId, expanded = false }) {
             const photo = file ? await prepareImage(file, 'PHOTO', true, 2 * 1024 * 1024) : null;
             if (photo) setFile(photo);
             const r = await send('/public/reports', 'POST', {
-                parkingId, category:'BLOCKED_ENTRANCE', description,
+                parkingId, category:'BLOCKED_ENTRANCE',
+                description: description.trim() ? ('Blocked entrance. ' + description.trim()) : 'Blocked entrance reported.',
                 coordinates:gps,
                 ...(contact && consent ? { contact, contactConsent: true } : {}),
                 website
@@ -76,57 +128,86 @@ export function ReportForm({ parkingId, expanded = false }) {
         } catch (err) { setError(err); }
         finally { setBusy(false); }
     }
-
+    function requestClose() {
+        if (!busy) onClose();
+    }
     return (
-        <details className="panel mt-3" open={expanded || undefined}>
-            <summary>Report blocked entrance</summary>
+        <dialog ref={dialog} className="blocked-report-dialog" aria-labelledby={titleId}
+            onCancel={e => { e.preventDefault(); requestClose(); }}
+            onClick={e => {
+                if (e.target !== e.currentTarget) return;
+                const box = e.currentTarget.getBoundingClientRect();
+                if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) requestClose();
+            }}>
+            <header className="blocked-report-header">
+                <div><h2 id={titleId}>Report blocked entrance</h2><p>Share the affected location with NMC and Traffic Police.</p></div>
+                <button type="button" className="report-close" aria-label="Close report" disabled={busy} onClick={requestClose}>×</button>
+            </header>
             {receipt ? (
-                <div role="status">
-                    <p>Report submitted. Save your private tracking reference:</p>
-                    <code className="break-all">{receipt.reference}</code>
-                    {uploadError && (
-                        <>
-                            <ErrorNote error={uploadError} />
-                            <p>The report was saved; the evidence was not.</p>
-                            <button className="secondary" disabled={busy} onClick={async () => {
-                                setBusy(true);
-                                try { await api('/public/reports/' + receipt.reference + '/evidence', { method: 'POST', binary: file, headers: { 'Content-Type': file.type } }); setUploadError(null); }
-                                catch (e) { setUploadError(e); }
-                                finally { setBusy(false); }
-                            }}>Retry evidence upload</button>
-                        </>
-                    )}
-                    <Link className="secondary mt-2" to={'/report/' + receipt.reference}>Track report</Link>
+                <div className="blocked-report-body" role="status">
+                    <div className="report-submitted"><strong>Report submitted</strong><p>Save your private tracking reference.</p><code className="break-all">{receipt.reference}</code></div>
+                    {busy && <p role="status">Uploading photo evidence…</p>}
+                    {uploadError && <>
+                        <ErrorNote error={uploadError} />
+                        <p>The report was saved; the photo was not.</p>
+                        <button className="secondary" disabled={busy} onClick={async () => {
+                            setBusy(true);
+                            try { await api('/public/reports/' + receipt.reference + '/evidence', { method: 'POST', binary: file, headers: { 'Content-Type': file.type } }); setUploadError(null); }
+                            catch (err) { setUploadError(err); }
+                            finally { setBusy(false); }
+                        }}>Retry photo upload</button>
+                    </>}
+                    {!busy && <div className="report-footer report-success-footer"><button type="button" className="secondary" onClick={requestClose}>Done</button><Link className="primary" to={'/report/' + receipt.reference}>Track report</Link></div>}
                 </div>
             ) : (
-                <form className="form-stack mt-3" onSubmit={submit}>
-                    <Field label="Describe the blocked entrance"><textarea placeholder="For example, a car is blocking the residential gate." minLength={15} maxLength={1500} required value={description} onChange={e => setDescription(e.target.value)} /></Field>
-                    <div className="report-location">
-                        <strong>Blocked entrance location (required)</strong>
-                        <div className="flex flex-wrap gap-2 mt-2">
-                            <button type="button" className="secondary" disabled={location.busy} onClick={attachGps}>{location.busy ? 'Locating…' : gps ? 'Refresh GPS' : 'Attach my GPS'}</button>
-                            <button type="button" className="secondary" onClick={() => setMapOpen(x => !x)}>{mapOpen ? 'Close map' : 'Open map / select entrance'}</button>
-                        </div>
-                        <ErrorNote error={location.error} />
-                        {gps ? <div className="mt-2">
-                            <b>{source}</b>
-                            <p className="muted">{lat.toFixed(6)}, {lng.toFixed(6)}{Number.isFinite(accuracy) ? ' · accuracy ±' + Math.round(accuracy) + ' m' : ''}</p>
-                            <p>{details?.address || [details?.locality, details?.taluka, details?.district].filter(Boolean).join(', ') || (address.loading ? 'Looking up address…' : 'Street address unavailable; exact coordinates attached.')}</p>
-                            <a href={pointUrl(gps)} target="_blank" rel="noreferrer">Open selected point in map ↗</a>
-                        </div> : <p className="muted mt-2">Attach GPS or select the affected gate on the map.</p>}
-                        {mapOpen && <div className="mt-2"><PointPicker enableArcgis showGps={false} label="blocked entrance" value={gps} onChange={pt => { locationVersion.current++; setGps(pt); setSource('Map-selected point'); setAccuracy(null); }} /></div>}
+                <form className="blocked-report-form" onSubmit={submit}>
+                    <div className="blocked-report-body">
+                        <section className="report-section" aria-label="Entrance location">
+                            <div className="report-section-heading"><strong>Entrance location</strong><span className="report-required">Required</span></div>
+                            <div className="report-location-options">
+                                <button type="button" className={'report-location-option' + (mapOpen ? ' is-active' : '')} disabled={busy} aria-pressed={mapOpen} onClick={() => setMapOpen(x => !x)}>
+                                    <span className="report-option-icon" aria-hidden="true">⌖</span><span>{mapOpen ? 'Hide map' : 'Select on map'}</span>
+                                </button>
+                                <button type="button" className={'report-location-option' + (source === 'Browser GPS' ? ' is-active' : '')} disabled={location.busy || busy} onClick={attachGps}>
+                                    <span className="report-option-icon" aria-hidden="true">◎</span><span>{location.busy ? 'Locating…' : gps && source === 'Browser GPS' ? 'Refresh GPS' : 'Use my GPS'}</span>
+                                </button>
+                            </div>
+                            {location.error && source === 'Map-selected point' ? <p className="report-help">GPS unavailable — using the selected map pin.</p> : <ErrorNote error={location.error} />}
+                            {mapOpen && <PointPicker enableArcgis compact showGps={false} label="blocked entrance" initialCenter={initialCenter} initialZoom={17} height={185} value={gps} onChange={selectPoint} />}
+                            {gps ? <div className="report-selected-location" role="status">
+                                <div className="report-location-marker" aria-hidden="true">✓</div>
+                                <div className="report-location-copy">
+                                    <strong>{details?.address || [details?.locality,details?.taluka,details?.district].filter(Boolean).join(', ') || (address.loading ? 'Looking up address…' : 'Selected entrance')}</strong>
+                                    <small>{lat.toFixed(6)}, {lng.toFixed(6)}{Number.isFinite(accuracy) ? ' · ±' + Math.round(accuracy) + ' m' : ''}</small>
+                                    <small>{source}{!details && !address.loading ? ' · address unavailable' : ''}</small>
+                                </div>
+                                <a href={pointUrl(gps)} target="_blank" rel="noreferrer">Open map ↗</a>
+                            </div> : <p className="report-help">Choose the exact entrance, or use GPS if you are at the gate.</p>}
+                        </section>
+                        <section className="report-section" aria-label="Photo evidence">
+                            <div className="report-section-heading"><strong>Photo evidence</strong><span>Optional</span></div>
+                            <input ref={fileInput} className="report-file-input" id={titleId + '-photo'} type="file" accept="image/jpeg,image/png,image/webp" onChange={choosePhoto} disabled={busy} />
+                            {file ? <div className="report-photo-preview">
+                                {preview && <img src={preview} alt="Selected evidence" />}
+                                <div><b>{file.name}</b><small>{(file.size / (1024 * 1024)).toFixed(2)} MB</small></div>
+                                <button type="button" className="report-remove-photo" disabled={busy} onClick={clearPhoto} aria-label="Remove selected photo">×</button>
+                            </div> : <label className="report-upload" htmlFor={titleId + '-photo'}><span className="report-upload-icon" aria-hidden="true">＋</span><span><b>Upload photo</b><small>JPEG, PNG or WebP · up to 10 MB</small></span><span className="report-browse">Browse</span></label>}
+                        </section>
+                        <Field label="Additional details (optional)"><textarea rows={2} maxLength={1450} disabled={busy} placeholder="Anything the officer should know?" value={description} onChange={e => setDescription(e.target.value)} /></Field>
+                        <details className="report-contact"><summary>Add contact details (optional)</summary>
+                            <Field label="Contact"><input value={contact} maxLength={150} disabled={busy} onChange={e => setContact(e.target.value)} /></Field>
+                            <label className="check"><input type="checkbox" checked={consent} disabled={busy} onChange={e => setConsent(e.target.checked)} /> I consent to use of my contact details for this report.</label>
+                        </details>
+                        <div hidden><input tabIndex={-1} autoComplete="off" value={website} onChange={e => setWebsite(e.target.value)} /></div>
+                        <ErrorNote error={error} />
                     </div>
-                    <Field label="Upload photo (optional)"><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files[0] || null)} /></Field>
-                    <small className="muted">JPEG, PNG or WebP. Large photos up to 10 MB are compressed to 2 MB before upload. Avoid capturing faces and unrelated private details.</small>
-                    <Field label="Contact (optional)"><input value={contact} maxLength={150} onChange={e => setContact(e.target.value)} /></Field>
-                    <label className="check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I consent to use of my contact details for this report.</label>
-                    <div hidden><input tabIndex={-1} autoComplete="off" value={website} onChange={e => setWebsite(e.target.value)} /></div>
-                    <p className="muted">Your report does not change official parking records. Do not include personal details in the description.</p>
-                    <ErrorNote error={error} />
-                    <button className="primary" disabled={busy || !gps || location.busy || (!!contact && !consent)}>{busy ? 'Submitting…' : 'Submit report'}</button>
+                    <footer className="report-footer">
+                        <button type="button" className="secondary" disabled={busy} onClick={requestClose}>Cancel</button>
+                        <button type="submit" className="primary" disabled={busy || !gps || waitingForGps || (!!contact && !consent)}>{busy ? 'Submitting…' : 'Submit report'}</button>
+                    </footer>
                 </form>
             )}
-        </details>
+        </dialog>
     );
 }
 
