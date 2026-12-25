@@ -1,3 +1,4 @@
+import { assertNoRestrictedZone } from '../services/restricted-zones.js';
 import { areaSqMeters, publicCode } from '../services/regulations.js';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -195,11 +196,13 @@ parkingRoutes.post('/revisions/:revId/:act', roles(R.A, R.T), wrap(async (req, r
             rev.publishedBy = req.user._id;
             rev.publishedAt = now;
             const changes = { ...rev.proposedChanges };
+            await assertNoRestrictedZone({ ...p.toObject(), ...changes }, s);
             if (changes.boundary) changes.areaSqMeters = areaSqMeters(changes.boundary);
             const dist = resolveDistrict(changes.district || p.district);
             Object.assign(p, changes, {
                 approvedRevisionId: rev._id,
                 pendingRevisionId: null,
+                restrictedZoneIds: [],
                 approvedAt: rev.approvedAt || now,
                 approvedBy: rev.approvedBy || p.approvedBy,
                 publishedAt: now,

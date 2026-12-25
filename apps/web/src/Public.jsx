@@ -75,6 +75,7 @@ export function Header() {
             <nav>
                 <ThemeToggle />
                 <Link to="/about">About</Link>
+                <Link className="secondary" to="/report/new">Report blocked entrance</Link>
                 <Link className="secondary" to="/staff/login">Authority Login</Link>
             </nav>
         </header>
@@ -717,6 +718,7 @@ export function PublicHome() {
                 <div className="map-area">
                     <MapView
                         enableArcgis
+                        showRestrictedZones
                         records={records}
                         target={target}
                         radius={target ? radius : undefined}
@@ -750,7 +752,7 @@ export function PublicDetail() {
                     {p => (
                         <div className="detail-grid">
                             <section className="panel"><ParkingInfo p={p} /></section>
-                            <MapView records={[p]} fit enableArcgis />
+                            <MapView records={[p]} fit enableArcgis showRestrictedZones />
                         </div>
                     )}
                 </State>

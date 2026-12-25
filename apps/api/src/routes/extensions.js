@@ -16,6 +16,7 @@ import { record, updateRecord } from '../services/parking.js';
 import { publicCode } from '../services/regulations.js';
 import { planNavigation } from '../services/routing.js';
 import { findDistrictForPoint, resolveDistrict } from '../services/vidarbha.js';
+import { restrictionLocationScope } from '../services/restricted-zones.js';
 
 export const publicExtensions = Router();
 export const staffExtensions = Router();
@@ -38,8 +39,11 @@ publicExtensions.post('/reports', limit(3), wrap(async (req, res) => {
     }).strict(), req.body);
 
     if (b.contact && !b.contactConsent) fail(422, 'CONSENT_REQUIRED', 'Consent is required for contact information');
-    if (!b.parkingId && b.category !== 'SUGGEST_LOCATION') fail(422, 'PARKING_REQUIRED', 'Choose a parking zone');
+    if (!b.parkingId && !['SUGGEST_LOCATION', 'BLOCKED_ENTRANCE'].includes(b.category)) fail(422, 'PARKING_REQUIRED', 'Choose a parking zone');
 
+    if (b.category === 'BLOCKED_ENTRANCE' && !b.coordinates) fail(422, 'REPORT_LOCATION_REQUIRED', 'Attach GPS or select the blocked entrance on the map');
+    const reportedDistrict = b.coordinates ? findDistrictForPoint(b.coordinates.coordinates[1], b.coordinates.coordinates[0]) : null;
+    if (b.category === 'BLOCKED_ENTRANCE' && !reportedDistrict) fail(422, 'OUTSIDE_VIDARBHA', 'Select a location inside Vidarbha');
     let geoMeta = {};
     if (b.parkingId) {
         const p = must(await Parking.findOne({
@@ -59,6 +63,10 @@ publicExtensions.post('/reports', limit(3), wrap(async (req, res) => {
         if (d) geoMeta = { division: d.division, district: d.name };
     }
 
+    // A blocked gate's selected GPS—not a nearby parking record—defines the report district.
+    if (b.category === 'BLOCKED_ENTRANCE' && reportedDistrict) {
+        geoMeta = { ...geoMeta, taluka:undefined, ...await restrictionLocationScope(reportedDistrict,[b.coordinates.coordinates]) };
+    }
     const { website, ...data } = b;
     const r = await Report.create({
         ...data,
@@ -80,7 +88,7 @@ publicExtensions.post('/reports/:reference/evidence', limit(3), express.raw({ ty
     if (!allowedMime.includes(mime) || !Buffer.isBuffer(req.body) || !req.body.length)
         fail(415, 'INVALID_IMAGE', 'Choose a JPEG, PNG or WebP (up to 2 MB)');
     const r = await Report.findOneAndUpdate(
-        { reference, status: 'SUBMITTED', evidenceStatus: { $in: ['NONE', 'FAILED'] } },
+        { reference, status: { $in: ['SUBMITTED','UNDER_REVIEW','ASSIGNED'] }, evidenceStatus: { $in: ['NONE', 'FAILED'] } },
         { $set: { evidenceStatus: 'UPLOADING', evidenceLeaseAt: new Date() } },
         { new: true }
     );
@@ -97,34 +105,35 @@ publicExtensions.post('/reports/:reference/evidence', limit(3), express.raw({ ty
     }
 }));
 
-staffExtensions.get('/reports/:id/evidence', admin, wrap(async (req, res) => {
-    const r = must(await Report.findOne({ _id: parse(id, req.params.id), evidenceStatus: 'READY' }).select('+evidenceKey'));
-    if (r.district) assertJurisdiction(req.user, r);
+staffExtensions.get('/reports/:id/evidence', policeAdmin, wrap(async (req, res) => {
+    const r = must(await Report.findOne({$and:[jurisdictionFilter(req.user),{_id:parse(id,req.params.id),evidenceStatus:'READY'}]}).select('+evidenceKey'));
+    assertJurisdiction(req.user, r);
     const bytes = await downloadImage(r.evidenceKey, config.serverless ? 3_000_000 : undefined);
     res.set('Cache-Control', 'private, no-store');
     ok(res, { image: 'data:image/jpeg;base64,' + bytes.toString('base64') });
 }));
 
-staffExtensions.get('/reports/:id/contact', admin, wrap(async (req, res) => {
-    const r = must(await Report.findById(parse(id, req.params.id)).select('+contact'));
-    if (r.district) assertJurisdiction(req.user, r);
+staffExtensions.get('/reports/:id/contact', policeAdmin, wrap(async (req, res) => {
+    const r = must(await Report.findOne({$and:[jurisdictionFilter(req.user),{_id:parse(id,req.params.id)}]}).select('+contact'));
+    assertJurisdiction(req.user, r);
     res.set('Cache-Control', 'private, no-store');
     await audit(req, null, 'REPORT', r._id, 'CONTACT_VIEWED', {}, null, r.district);
     ok(res, { contact: r.contactConsent ? r.contact || null : null });
 }));
 
-staffExtensions.get('/reports', admin, wrap(async (req, res) => {
+staffExtensions.get('/reports', policeAdmin, wrap(async (req, res) => {
     const q = parse(pagination.extend({
         status: z.enum(reportStatuses).optional(),
         district: z.string().max(80).optional()
     }).strict(), req.query);
-    const f = {
-        ...jurisdictionFilter(req.user),
-        ...(q.status ? { status: q.status } : {}),
-        ...(q.district ? { district: q.district } : {})
-    };
+    const f = { $and: [jurisdictionFilter(req.user), ...(q.status ? [{status:q.status}] : []), ...(q.district ? [{district:q.district}] : [])] };
     const a = await list(Report, f, q);
     ok(res, a.data, a.meta);
+}));
+
+staffExtensions.get('/reports/:id', policeAdmin, wrap(async (req,res) => {
+    const report = must(await Report.findOne({$and:[jurisdictionFilter(req.user),{_id:parse(id,req.params.id)}]}).lean());
+    ok(res,report);
 }));
 
 const transitions = {
@@ -136,7 +145,7 @@ const transitions = {
     DUPLICATE: []
 };
 
-staffExtensions.patch('/reports/:id', admin, wrap(async (req, res) => {
+staffExtensions.patch('/reports/:id', policeAdmin, wrap(async (req, res) => {
     const b = parse(z.object({
         status: z.enum(reportStatuses),
         priority: z.enum(['LOW', 'NORMAL', 'HIGH', 'URGENT']),
@@ -145,11 +154,16 @@ staffExtensions.patch('/reports/:id', admin, wrap(async (req, res) => {
     }).strict(), req.body);
 
     const r = await transaction(async s => {
-        const r = must(await Report.findById(parse(id, req.params.id)).session(s));
-        if (r.district) assertJurisdiction(req.user, r);
+        const r = must(await Report.findOne({$and:[jurisdictionFilter(req.user),{_id:parse(id,req.params.id)}]}).session(s));
+        assertJurisdiction(req.user, r);
         if (!transitions[r.status].includes(b.status) && r.status !== b.status) fail(409, 'INVALID_STATE', 'Invalid report transition');
         if (b.status === 'ASSIGNED' && !b.assignedTo && !r.assignedTo) fail(422, 'ASSIGNEE_REQUIRED', 'Select an officer');
-        if (b.assignedTo) must(await User.findOne({ _id: b.assignedTo, isActive: true }).session(s));
+        if (b.assignedTo) {
+            if(req.user.role===R.T && String(b.assignedTo)!==String(req.user._id) && String(b.assignedTo)!==String(r.assignedTo || ''))
+                fail(403,'FORBIDDEN','Traffic Police may assign a report to themselves');
+            const officer=must(await User.findOne({_id:b.assignedTo,isActive:true,role:{$in:[R.A,R.T,R.S]}}).session(s));
+            assertJurisdiction(officer,r);
+        }
         const before = r.status;
         r.status = b.status;
         r.priority = b.priority;
@@ -209,9 +223,9 @@ publicExtensions.get('/code/:code', limit(30), wrap(async (req, res) => {
         $or: [{ parkingCode: c }, { _id: objId }],
         isDemo: { $ne: true },
         parkingCode: { $exists: true }
-    }).select('name status parkingCode district').lean());
+    }).select('name status parkingCode district restrictedZoneIds').lean());
     await Event.create({ type: 'QR_SCAN', parkingId: p._id, district: p.district }).catch(() => {});
-    ok(res, { _id: p._id, name: p.name, status: p.status, parkingCode: p.parkingCode || publicCode(p._id, resolveDistrict(p.district)?.code || 'NGP') });
+    ok(res, { _id: p._id, name: p.name, status: p.restrictedZoneIds?.length ? 'SUSPENDED' : p.status, parkingCode: p.parkingCode || publicCode(p._id, resolveDistrict(p.district)?.code || 'NGP') });
 }));
 
 export async function logSearch(q) {
@@ -235,8 +249,9 @@ publicExtensions.post('/navigation', limit(10), wrap(async (req, res) => {
         _id: b.parkingId,
         status: 'PUBLISHED',
         isDemo: { $ne: true },
-        'safetyFlag.active': { $ne: true }
-    }).select('entrance district').lean());
+        'safetyFlag.active': { $ne: true },
+        'restrictedZoneIds.0': { $exists: false }
+    }).select('entrance district boundary exit').lean());
     if (!p.entrance) fail(422, 'ENTRANCE_MISSING', 'Verified entrance missing');
     const result = await planNavigation(b.origin, p.entrance.coordinates, b.destination);
     for (const warning of Object.values(result.warnings)) {

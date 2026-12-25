@@ -35,7 +35,7 @@ const cleanPublic = p => {
     };
 };
 
-const base = () => ({ status: 'PUBLISHED', ...(config.demo ? {} : { isDemo: false }) });
+const base = () => ({ status: 'PUBLISHED', 'restrictedZoneIds.0': { $exists: false }, ...(config.demo ? {} : { isDemo: false }) });
 
 async function attachBusinessNames(records) {
     const bizIds = [...new Set(records.map(r => r.businessId).filter(Boolean).map(String))];

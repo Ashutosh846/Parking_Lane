@@ -505,7 +505,7 @@ function SurveyForm({ p, areas }) {
             {step === 0 && <section className="panel">
                 <h2>Draw parking &amp; measure area</h2>
                 <p className="muted mb-3">Use My location or pan to the parking site. Draw the boundary, then set the entrance. The area and address are calculated from your drawing.</p>
-                <MapEditor enableArcgis boundary={f.boundary} entrance={f.entrance} exit={f.exit} initialCenter={distCenter} areaBoundary={areas.find(a => a._id === f.areaId)?.boundary} onChange={survey.changeGeometry} />
+                <MapEditor enableArcgis boundary={f.boundary} showRestrictedZones entrance={f.entrance} exit={f.exit} initialCenter={distCenter} areaBoundary={areas.find(a => a._id === f.areaId)?.boundary} onChange={survey.changeGeometry} />
                 <div className="muted text-sm">{f.boundary?.coordinates?.length || 0} polygons · Entrance: {f.entrance?.coordinates?.map(v => v.toFixed(6)).join(', ') || 'not set'}</div>
                 <SurveyMeasurement survey={survey} />
                 <div className="form-grid mt-3">{field('roadWidthMeters', 'Road width (m)', { type: 'number', min: 0.1, step: 0.1 })}{field('usableWidthMeters', 'Usable parking width (m)', { type: 'number', min: 0.1, step: 0.1 })}</div>

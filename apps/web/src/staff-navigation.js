@@ -10,7 +10,8 @@ const links = [
     ['Parking revisions', '/staff/revisions', [T]],
     ['Survey areas', '/staff/areas', [A]],
     ['Survey assignments', '/staff/assignments', [S]],
-    ['Citizen reports', '/staff/reports', [A]],
+    ['Restricted zones', '/staff/restricted-zones', [A, T]],
+    ['Citizen reports', '/staff/reports', [A, T]],
     ['Staff users', '/staff/users', [A]],
     ['Audit history', '/staff/audit', [A, T, S]],
     ['My profile', '/staff/profile', [A, T, S]]

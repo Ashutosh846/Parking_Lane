@@ -3,3 +3,7 @@
 export function signInAsDemoAdmin(login) {
     return login('admin@parklane.local', 'Ashutoshlonkar');
 }
+
+export function signInAsDemoTraffic(login) {
+    return login('traffic@parklane.local', 'ParkLaneTrafficDemo2027!');
+}
