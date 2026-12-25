@@ -1,7 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { get, api, qs, mediaUrl } from './api';
-import { MapView, ParkingMapPreview, VIDARBHA_BBOX } from './Map';
+import { MapView, ParkingMapPreview } from './Map';
+import { PUBLIC_MAP_CENTER, PUBLIC_MAP_ZOOM, PUBLIC_MAP_BBOX, viewportCenter, zoneInViewport } from './public-map-location';
+import { usePublicRestrictedZones } from './restricted-zones-api';
+import { lookupPoint, measureBoundary } from './parking-geometry';
 import {
     Brand, ErrorNote, Field, State, Skeleton, useLoad, navUrl,
     PageNav, ThemeToggle, VIDARBHA_DISTRICTS, eligibilityOptions, statusLabel
@@ -12,7 +15,6 @@ import { gpsLocation, formatDistance, locationCoords, mapsDirectionsUrl, straigh
 import { ReportForm } from './Extensions';
 
 const RECENT_KEY = 'parklane-recent-searches';
-const DISTRICT_KEY = 'parklane-selected-district';
 
 function loadRecent() {
     try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]').slice(0, 5); }
@@ -68,14 +70,14 @@ export function Panorama({ url, hotspots = [] }) {
     );
 }
 
-export function Header() {
+export function Header({ reportCenter = PUBLIC_MAP_CENTER } = {}) {
     return (
         <header className="public-header">
             <Brand />
             <nav>
                 <ThemeToggle />
                 <Link to="/about">About</Link>
-                <Link className="secondary" to="/report/new">Report blocked entrance</Link>
+                <ReportForm initialCenter={reportCenter} triggerClassName="secondary report-entry-button" />
                 <Link className="secondary" to="/staff/login">Authority Login</Link>
             </nav>
         </header>
@@ -162,27 +164,53 @@ export function ParkingInfo({ p, internal = false, navigation, distanceSource })
                     {m.description && <small className="muted block mt-1">{m.description}</small>}
                 </div>
             ))}
-            {!internal && !p.isDemo && <ReportForm parkingId={p._id} />}
+            {!internal && !p.isDemo && <ReportForm parkingId={p._id} initialCenter={p.entrance?.coordinates ? [p.entrance.coordinates[1],p.entrance.coordinates[0]] : PUBLIC_MAP_CENTER} />}
         </>
     );
 }
 
+function RestrictedAreaInfo({ zone }) {
+    const point = lookupPoint(zone);
+    const { area } = measureBoundary(zone.boundary);
+    return <section className="restricted-details">
+        <ParkingMapPreview p={zone} restrictedZone />
+        <div className="flex items-center gap-2">
+            <span className="no-parking-symbol" aria-hidden="true">P</span>
+            <span className="restricted-badge">No parking</span>
+        </div>
+        <h2>{zone.name || 'Restricted area'}</h2>
+        <p className="muted">{[zone.district && zone.district + ' District', zone.division && zone.division + ' Division'].filter(Boolean).join(' · ')}</p>
+        <div className="restricted-notice">Parking is not permitted inside this marked area. Keep the entrance clear.</div>
+        <dl className="restricted-facts">
+            <div><dt>Restriction</dt><dd>Active</dd></div>
+            <div><dt>Mapped area (approx.)</dt><dd>{area.toLocaleString('en-IN')} m²</dd></div>
+            {point && <div className="restricted-coordinate"><dt>Location</dt><dd>{point[1].toFixed(6)}, {point[0].toFixed(6)}</dd></div>}
+        </dl>
+        <ReportForm initialCenter={point ? [point[1],point[0]] : PUBLIC_MAP_CENTER} />
+    </section>;
+}
+
 export function PublicHome() {
     const [target, setTarget] = useState(null);
-    const [district, setDistrict] = useState(() => localStorage.getItem(DISTRICT_KEY) || '');
+    const [district, setDistrict] = useState(''); // Always start at the configured public viewport.
     const [taluka, setTaluka] = useState('');
     const [locality, setLocality] = useState('');
     const [ownershipType, setOwnershipType] = useState('');
     const [eligibility, setEligibility] = useState('');
     const [radius, setRadius] = useState(500);
     const [vehicle, setVehicle] = useState('');
-    const [bbox, setBbox] = useState(VIDARBHA_BBOX);
+    const [bbox, setBbox] = useState(PUBLIC_MAP_BBOX);
+    const [viewport, setViewport] = useState(PUBLIC_MAP_BBOX);
     const [q, setQ] = useState('');
     const [searching, setSearching] = useState(false);
     const [gpsBusy, setGpsBusy] = useState(false);
     const locationRequest = useRef(0);
     const [searchError, setSearchError] = useState(null);
     const [selected, setSelected] = useState(null);
+    const [selectedRestricted, setSelectedRestricted] = useState(null);
+    const restrictions = usePublicRestrictedZones(true);
+    const selectedZone = restrictions.zones.find(z => z._id === selectedRestricted && z.active !== false);
+    const visibleRestrictions = restrictions.zones.filter(z => zoneInViewport(z, viewport));
     const [sheet, setSheet] = useState(true);
     const [full, setFull] = useState(false);
     const [picking, setPicking] = useState(false);
@@ -219,14 +247,6 @@ export function PublicHome() {
         clearTimeout(timer.current);
         abortRef.current?.abort();
     }, []);
-
-    // Remember selected district
-    useEffect(() => {
-        try {
-            if (district) localStorage.setItem(DISTRICT_KEY, district);
-            else localStorage.removeItem(DISTRICT_KEY);
-        } catch { /* ignore */ }
-    }, [district]);
 
     // Location is requested only by explicit GPS or in-app navigation actions.
     useEffect(() => () => { locationRequest.current++; }, []);
@@ -303,6 +323,19 @@ export function PublicHome() {
 
     const detail = useLoad(() => selected ? get('/public/parking/' + selected._id) : Promise.resolve(null), [selected?._id]);
     const records = data.data?.data || [];
+    // The restriction overlay polls independently; refresh parking recommendations when
+    // boundaries change so a newly blocked published parking does not stay in search results.
+    const restrictionSignature = useMemo(() => JSON.stringify(restrictions.zones.map(z => [z._id,z.boundary])), [restrictions.zones]);
+    const lastRestrictionSignature = useRef(restrictionSignature);
+    useEffect(() => {
+        if (restrictionSignature === lastRestrictionSignature.current) return;
+        lastRestrictionSignature.current = restrictionSignature;
+        data.reload();
+        if (selected) detail.reload();
+    }, [restrictionSignature]);
+    useEffect(() => {
+        if (selectedRestricted && !selectedZone && !restrictions.error) setSelectedRestricted(null);
+    }, [selectedRestricted, selectedZone, restrictions.error]);
 
     async function search(e) {
         e.preventDefault();
@@ -350,7 +383,7 @@ export function PublicHome() {
         setOrigin(fix.source === 'gps' ? fix : null);
         setDistrict(p.district || '');
         setTaluka(''); setLocality(''); setPage(1);
-        setSelected(null);
+        setSelected(null); setSelectedRestricted(null);
         setPicking(false);
         setSheet(true);
         setQ(p.name || 'My location');
@@ -376,12 +409,19 @@ export function PublicHome() {
     }
 
     function bounds(b) {
+        setViewport(b);
         if (target) return;
         clearTimeout(timer.current);
         timer.current = setTimeout(() => { setBbox(b); setPage(1); }, 250);
     }
 
-    function select(p) { locationRequest.current++; routeRequest.current++; setRouteBusy(false); setGpsBusy(false); setRoute(null); setRouteError(null); setSelected(p); setSheet(true); }
+    function select(p) { locationRequest.current++; routeRequest.current++; setRouteBusy(false); setGpsBusy(false); setRoute(null); setRouteError(null); setSelectedRestricted(null); setSelected(p); setSheet(true); }
+
+    function selectRestrictedZone(zone) {
+        locationRequest.current++; routeRequest.current++;
+        setGpsBusy(false); setRouteBusy(false); setRoute(null); setRouteError(null);
+        setSelected(null); setSelectedRestricted(zone._id); setSheet(true);
+    }
 
     function syncNavigationOrigin(here) {
         if (target?.source === 'gps') {
@@ -475,7 +515,7 @@ export function PublicHome() {
 
     return (
         <div className={'public-shell map-first ' + (full ? 'public-full' : '')}>
-            <Header />
+            <Header reportCenter={viewportCenter(viewport)} />
             <section className="finder-controls">
                 <button type="button" className="secondary map-full-toggle" onClick={() => setFull(x => !x)}>{full ? 'Exit full screen' : 'Full screen'}</button>
                 <form onSubmit={search} className="search-form">
@@ -551,7 +591,7 @@ export function PublicHome() {
 
                 <details className="compact-filters"><summary>Filters</summary><div className="filters">
                     <Field label="District">
-                        <select value={district} onChange={e => { locationRequest.current++; setGpsBusy(false); setDistrict(e.target.value); setTaluka(''); setLocality(''); setTarget(null); setSelected(null); setOrigin(null); setPage(1); }}>
+                        <select value={district} onChange={e => { locationRequest.current++; setGpsBusy(false); setDistrict(e.target.value); setTaluka(''); setLocality(''); setTarget(null); setSelected(null); setSelectedRestricted(null); setOrigin(null); setPage(1); }}>
                             <option value="">All 11 Vidarbha districts</option>
                             {districtList.map(d => <option key={d.code} value={d.name}>{d.name}</option>)}
                         </select>
@@ -567,7 +607,7 @@ export function PublicHome() {
                     )}
 
                     <Field label="Ownership">
-                        <select value={ownershipType} onChange={e => { setOwnershipType(e.target.value); setPage(1); setSelected(null); }}>
+                        <select value={ownershipType} onChange={e => { setOwnershipType(e.target.value); setPage(1); setSelected(null); setSelectedRestricted(null); }}>
                             <option value="">All parking</option>
                             <option value="GOVERNMENT">Government-managed</option>
                             <option value="BUSINESS">Business-managed</option>
@@ -576,12 +616,12 @@ export function PublicHome() {
 
                     <div className="segmented" aria-label="Vehicle type">
                         {[['', 'All'], ['CAR', 'Car'], ['BIKE', 'Bike'], ['BOTH', 'Both']].map(([v, l]) => (
-                            <button key={v} className={vehicle === v ? 'active' : ''} aria-pressed={vehicle === v} onClick={() => { setVehicle(v); setPage(1); setSelected(null); }}>{l}</button>
+                            <button key={v} className={vehicle === v ? 'active' : ''} aria-pressed={vehicle === v} onClick={() => { setVehicle(v); setPage(1); setSelected(null); setSelectedRestricted(null); }}>{l}</button>
                         ))}
                     </div>
 
                     <Field label="Radius">
-                        <select value={radius} onChange={e => { setRadius(Number(e.target.value)); setSelected(null); }}>
+                        <select value={radius} onChange={e => { setRadius(Number(e.target.value)); setSelected(null); setSelectedRestricted(null); }}>
                             {[100, 250, 500, 1000, 2000].map(n => <option key={n} value={n}>{n} m</option>)}
                         </select>
                     </Field>
@@ -591,7 +631,7 @@ export function PublicHome() {
                     </button>
 
                     {(target || district) && (
-                        <button className="secondary" onClick={() => { locationRequest.current++; setGpsBusy(false); setTarget(null); setDistrict(''); setTaluka(''); setLocality(''); setQ(''); setSelected(null); setOrigin(null); setPage(1); setBbox(VIDARBHA_BBOX); }}>
+                        <button className="secondary" onClick={() => { locationRequest.current++; setGpsBusy(false); setTarget(null); setDistrict(''); setTaluka(''); setLocality(''); setQ(''); setSelected(null); setSelectedRestricted(null); setOrigin(null); setPage(1); setBbox(viewport); }}>
                             Vidarbha overview
                         </button>
                     )}
@@ -653,14 +693,20 @@ export function PublicHome() {
                     ><span /></div>
 
                     <div className="flex items-center justify-between gap-2">
-                        <h2>{selected ? 'Parking details' : target ? 'Nearby parking' : district ? `${district} parking` : 'Vidarbha parking'}</h2>
+                        <h2>{selectedZone ? 'Restricted area' : selected ? 'Parking details' : target ? 'Nearby parking' : 'Parking on map'}</h2>
                         <button className="secondary sheet-button" onClick={() => setSheet(x => !x)}>{sheet ? 'Collapse' : 'Show results'}</button>
-                        <span className="muted desktop-count">{records.length} results</span>
+                        <span className="muted desktop-count">{records.length} parking</span>
                     </div>
-                    {target && !selected && <small className="muted">Distances from {distanceSource}{target.source === 'gps' && target.accuracy != null ? ' · GPS ±' + formatDistance(target.accuracy) : ''}</small>}
+                    {target && !selected && !selectedZone && <small className="muted">Distances from {distanceSource}{target.source === 'gps' && target.accuracy != null ? ' · GPS ±' + formatDistance(target.accuracy) : ''}</small>}
 
                     <div className="sheet-content">
-                        {selected ? (
+                        {full && <div className="mt-2"><ReportForm initialCenter={viewportCenter(viewport)} triggerClassName="secondary w-full" /></div>}
+                        {selectedZone ? (
+                            <>
+                                <button type="button" className="secondary my-2" onClick={() => setSelectedRestricted(null)}>← Back to results</button>
+                                <RestrictedAreaInfo zone={selectedZone} />
+                            </>
+                        ) : selected ? (
                             <>
                                 <button className="secondary my-2" onClick={() => setSelected(null)}>← Back to results</button>
                                 <State state={detail}>
@@ -674,6 +720,16 @@ export function PublicHome() {
                                 <Link className="text-brand underline block mt-2" to={'/parking/' + selected._id}>Open details page</Link>
                             </>
                         ) : (
+                            <>
+                            {visibleRestrictions.length > 0 && <section className="restricted-results" aria-label="Restricted areas on the map">
+                                <h3>No-parking areas <span>{visibleRestrictions.length}</span></h3>
+                                {visibleRestrictions.map(z => <button type="button" key={z._id} className="result-card restricted-result-card" onClick={() => selectRestrictedZone(z)}>
+                                    <span className="no-parking-symbol" aria-hidden="true">P</span>
+                                    <span><b>{z.name || 'Restricted area'}</b><small className="restricted-result-label">No parking · Active restriction</small><small>{z.district}</small></span>
+                                    <span aria-hidden="true">›</span>
+                                </button>)}
+                            </section>}
+                            <ErrorNote error={restrictions.error} />
                             <State state={data}>
                                 {r => (
                                     <>
@@ -710,15 +766,21 @@ export function PublicHome() {
                                     </>
                                 )}
                             </State>
+                            </>
                         )}
                     </div>
-                    <small className="muted">P = Government · B = Business · Designated capacity only, not vacancy</small>
+                    <div className="map-result-key"><span>P = Government · B = Business</span><span><span className="no-parking-symbol legend-no-parking" aria-hidden="true">P</span> No parking</span></div>
                 </aside>
 
                 <div className="map-area">
                     <MapView
                         enableArcgis
-                        showRestrictedZones
+                        initialCenter={PUBLIC_MAP_CENTER}
+                        initialZoom={PUBLIC_MAP_ZOOM}
+                        restrictedZones={restrictions.zones}
+                        restrictedError={restrictions.error}
+                        selectedRestricted={selectedZone?._id}
+                        onSelectRestricted={selectRestrictedZone}
                         records={records}
                         target={target}
                         radius={target ? radius : undefined}
@@ -732,7 +794,7 @@ export function PublicHome() {
                         origin={origin}
                         districts={districtList}
                         selectedDistrict={district}
-                        onSelectDistrict={name => { locationRequest.current++; setGpsBusy(false); setDistrict(name); setTaluka(''); setLocality(''); setTarget(null); setSelected(null); setOrigin(null); setPage(1); }}
+                        onSelectDistrict={name => { locationRequest.current++; setGpsBusy(false); setDistrict(name); setTaluka(''); setLocality(''); setTarget(null); setSelected(null); setSelectedRestricted(null); setOrigin(null); setPage(1); }}
                     />
                 </div>
             </main>

@@ -3,6 +3,7 @@ import L from 'leaflet';
 import { useGps } from './use-gps';
 import { satelliteConfig } from './satellite-config';
 import { EMPTY_ZONES, usePublicRestrictedZones } from './restricted-zones-api';
+import { lookupPoint } from './parking-geometry';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
@@ -54,19 +55,40 @@ function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7, { enableAr
     return m;
 }
 
-function drawRestrictions(group, zones, excludeId, showLabel = false) {
+const noParkingIcon = L.divIcon({
+    className:'restricted-zone-pin', html:'<span class="no-parking-symbol" aria-hidden="true">P</span>',
+    iconSize:[32,32], iconAnchor:[16,16], tooltipAnchor:[0,-17]
+});
+const restrictedStyle = selected => ({color:'#b91c1c',fillColor:'#ef4444',weight:selected ? 5 : 3,fillOpacity:selected ? .52 : .35});
+function safeZoneLabel(z) {
+    const span = document.createElement('span');
+    span.textContent = 'No parking · ' + (z.name || 'Protected entrance');
+    return span;
+}
+
+function drawRestrictions(group, zones, excludeId, showLabel = false, {selected, onSelect, pane, renderer} = {}) {
     group.clearLayers();
     for (const z of zones) {
         if (z.active === false || !z.boundary || z._id === excludeId) continue;
         try {
             const layer = L.geoJSON(z.boundary, {
-                pmIgnore: true, interactive: showLabel,
-                style: {color:'#dc2626', fillColor:'#ef4444', weight:3, dashArray:'6 4', fillOpacity:.35}
+                ...(pane ? {pane} : {}),
+                ...(renderer ? {renderer} : {}),
+                pmIgnore:true, interactive:showLabel, bubblingMouseEvents:false,
+                style:restrictedStyle(z._id === selected)
             }).addTo(group);
             if (showLabel) {
-                const label = document.createElement('span');
-                label.textContent = 'No parking · ' + (z.name || 'Protected entrance');
-                layer.bindTooltip(label);
+                layer.bindTooltip(safeZoneLabel(z));
+                layer.on('click', e => onSelect?.(z,e));
+                const coordinates = lookupPoint(z);
+                if (validPoint({coordinates})) {
+                    const marker = L.marker([coordinates[1],coordinates[0]], {
+                        icon:noParkingIcon, title:'No parking — ' + (z.name || 'Restricted zone'),
+                        keyboard:true, pmIgnore:true, zIndexOffset:250
+                    }).addTo(group);
+                    marker.bindTooltip(safeZoneLabel(z));
+                    marker.on('click', e => onSelect?.(z,e));
+                }
             }
         } catch { /* Skip malformed historical boundaries. */ }
     }
@@ -86,18 +108,22 @@ export function MapView({
     records = [], target, radius, selected, onSelect, onBounds, onPick,
     picking = false, fit = false, fullControl = true, routes, origin, demand,
     showLegend = true, districts = [], selectedDistrict = '', onSelectDistrict,
-    initialCenter, initialZoom, enableArcgis = false, showRestrictedZones = false, restrictedZones = EMPTY_ZONES, fitRestricted = false
+    initialCenter, initialZoom, enableArcgis = false, showRestrictedZones = false, restrictedZones = EMPTY_ZONES, fitRestricted = false, restrictedError, selectedRestricted, onSelectRestricted
 }) {
-    const node = useRef(), map = useRef(), group = useRef(), boundaryGroup = useRef(), restrictionGroup = useRef(), outer = useRef();
+    const node = useRef(), map = useRef(), group = useRef(), boundaryGroup = useRef(), restrictionGroup = useRef(), restrictionRenderer = useRef(), outer = useRef();
     const restricted = usePublicRestrictedZones(showRestrictedZones);
     const visibleZones = showRestrictedZones ? restricted.zones : restrictedZones;
+    const zoneError = restrictedError || restricted.error;
     const callbacks = useRef({});
-    callbacks.current = { onSelect, onBounds, onPick, picking, onSelectDistrict };
+    callbacks.current = { onSelect, onBounds, onPick, picking, onSelectDistrict, onSelectRestricted };
     const [tile, setTile] = useState('loading'), [full, toggle] = useFullScreen();
 
     useEffect(() => {
         const m = map.current = init(node.current, setTile, initialCenter || VIDARBHA_CENTER, initialZoom || 7, { enableArcgis, layerControlPosition: fullControl ? 'topleft' : 'topright' });
         boundaryGroup.current = L.featureGroup().addTo(m);
+        m.createPane('restrictedZones').style.zIndex = '425';
+        // SVG paths only capture clicks on their actual painted areas, not the entire map canvas.
+        restrictionRenderer.current = L.svg({pane:'restrictedZones'});
         restrictionGroup.current = L.featureGroup().addTo(m);
         group.current = L.featureGroup().addTo(m);
         const emit = () => callbacks.current.onBounds?.(m.getBounds().toBBoxString());
@@ -109,15 +135,33 @@ export function MapView({
         });
         const obs = new ResizeObserver(() => m.invalidateSize({ pan: false }));
         obs.observe(node.current);
+        emit(); // The first public query uses the actual initial viewport.
         return () => { obs.disconnect(); m.remove(); map.current = null; };
     }, []);
 
     useEffect(() => {
         const g = restrictionGroup.current;
         if (!g || !map.current) return;
-        drawRestrictions(g, visibleZones, undefined, true);
+        drawRestrictions(g, visibleZones, undefined, true, {
+            pane:'restrictedZones', renderer:restrictionRenderer.current, selected:selectedRestricted,
+            onSelect:(z,e) => {
+                if (callbacks.current.picking) {
+                    callbacks.current.onPick?.({lat:e.latlng.lat,lng:e.latlng.lng,name:'Selected map location'});
+                    return;
+                }
+                callbacks.current.onSelectRestricted?.(z);
+            }
+        });
         if (fitRestricted && g.getBounds().isValid()) map.current.fitBounds(g.getBounds(), {padding:[30,30],maxZoom:18});
-    }, [visibleZones, fitRestricted]);
+    }, [visibleZones, fitRestricted, selectedRestricted]);
+
+    useEffect(() => {
+        if (!map.current || !selectedRestricted) return;
+        const zone = visibleZones.find(z => z._id === selectedRestricted && z.active !== false);
+        if (!zone) return;
+        const point = lookupPoint(zone);
+        if (point) map.current.panTo([point[1],point[0]], {animate:false});
+    }, [selectedRestricted]);
 
     // Render Vidarbha district GeoJSON boundaries and highlight selected district
     useEffect(() => {
@@ -297,18 +341,18 @@ export function MapView({
                     {[['green', 'Permitted'], ['blue', 'Paid'], ['amber', 'Time restricted'], ['red', 'Closure / safety'], ['gray', 'Inactive / demo'], ['purple', 'Authority review']].map(([k, v]) => (
                         <span key={k}><i style={{ background: palette[k] }} />{v}</span>
                     ))}
-                    {(showRestrictedZones || restrictedZones.length > 0) && <span><i style={{background:'#dc2626'}} /> No parking / protected entrance</span>}
+                    {(showRestrictedZones || onSelectRestricted || restrictedZones.length > 0) && <span><span className="no-parking-symbol legend-no-parking" aria-hidden="true">P</span> No parking / restricted zone</span>}
                     <span><b>P</b> Government-managed</span>
                     <span><b>B</b> Business-managed</span>
                 </details>
             )}
-            {(restricted.error || tile === 'loading') && <div className="tile-note" role="status">{restricted.error ? 'Restricted zones unavailable — verify before parking.' : 'Loading map…'}</div>}
+            {(zoneError || tile === 'loading') && <div className="tile-note" role="status">{zoneError ? 'Restricted zones unavailable — verify before parking.' : 'Loading map…'}</div>}
             {tile === 'error' && <div role="status" className="tile-note">Some map tiles unavailable. Check internet connection.</div>}
         </div>
     );
 }
 
-export function ParkingMapPreview({ p }) {
+export function ParkingMapPreview({ p, restrictedZone = false }) {
     const node = useRef();
     const [failed, setFailed] = useState(false);
     const imagery = satelliteConfig(import.meta.env, true);
@@ -324,15 +368,17 @@ export function ParkingMapPreview({ p }) {
         } else layer = street();
         layer.addTo(m);
         const g = L.featureGroup().addTo(m);
-        if (p.boundary) { try { L.geoJSON(p.boundary, { style: { color: '#14b8a6', weight: 3, fillOpacity: .3 } }).addTo(g); } catch { /* legacy geometry: show valid entrance instead */ } }
-        if (validPoint(p.entrance)) L.marker([p.entrance.coordinates[1], p.entrance.coordinates[0]], { icon: entranceIcon }).addTo(g);
+        if (p.boundary) { try { L.geoJSON(p.boundary, { style: restrictedZone ? restrictedStyle(false) : { color: '#14b8a6', weight: 3, fillOpacity: .3 } }).addTo(g); } catch { /* legacy geometry: show valid entrance instead */ } }
+        const coordinates = restrictedZone ? lookupPoint(p) : p.entrance?.coordinates;
+        if (validPoint({coordinates})) L.marker([coordinates[1],coordinates[0]], { icon: restrictedZone ? noParkingIcon : entranceIcon }).addTo(g);
         if (g.getBounds().isValid()) m.fitBounds(g.getBounds(), { maxZoom: 18, padding: [20,20] });
         else m.setView(VIDARBHA_CENTER, 7);
         const obs = new ResizeObserver(() => m.invalidateSize());
         obs.observe(node.current);
         return () => { obs.disconnect(); m.remove(); };
-    }, [p._id, p.boundary, p.entrance, satellite]);
-    return <figure className="parking-map-preview"><div ref={node} aria-label="Mapped parking area" /><figcaption>{satellite && !failed ? 'Satellite imagery · mapped parking boundary' : failed ? 'Street map · mapped parking boundary (satellite unavailable)' : 'Street map · mapped parking boundary'}</figcaption></figure>;
+    }, [p._id, p.boundary, p.entrance, satellite, restrictedZone]);
+    const caption = restrictedZone ? 'restricted boundary' : 'parking boundary';
+    return <figure className="parking-map-preview"><div ref={node} aria-label={restrictedZone ? 'Mapped no-parking area' : 'Mapped parking area'} /><figcaption>{satellite && !failed ? 'Satellite imagery · mapped ' + caption : 'Street map · mapped ' + caption + (failed ? ' (satellite unavailable)' : '')}</figcaption></figure>;
 }
 
 export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false, areaBoundary, initialCenter, initialZoom, enableArcgis = false, showRestrictedZones = false, referencePoint, excludeZoneId, restrictedMode = false }) {
@@ -505,7 +551,7 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
     );
 }
 
-export function PointPicker({ value, onChange, initialCenter, enableArcgis = false, showGps = true, label = "establishment" }) {
+export function PointPicker({ value, onChange, initialCenter, initialZoom, height = 260, compact = false, enableArcgis = false, showGps = true, label = "establishment" }) {
     const node = useRef(), map = useRef(), marker = useRef(), cb = useRef(onChange);
     cb.current = onChange;
     const gps = useGps();
@@ -513,7 +559,7 @@ export function PointPicker({ value, onChange, initialCenter, enableArcgis = fal
 
     useEffect(() => {
         const start = value?.coordinates ? [value.coordinates[1], value.coordinates[0]] : (initialCenter || VIDARBHA_CENTER);
-        const zoom = value?.coordinates ? 16 : (initialCenter ? 11 : 7);
+        const zoom = value?.coordinates ? (initialZoom ?? 16) : (initialZoom ?? (initialCenter ? 11 : 7));
         const m = map.current = init(node.current, setTile, start, zoom, {enableArcgis});
         if (value?.coordinates) {
             marker.current = L.marker([value.coordinates[1], value.coordinates[0]], { icon: entranceIcon }).addTo(m);
@@ -553,9 +599,9 @@ export function PointPicker({ value, onChange, initialCenter, enableArcgis = fal
                 })}>{gps.busy ? 'Locating…' : 'Use my GPS location'}</button>
             </div>}
             {gps.error && <p role="alert" className="error">{gps.error.message}</p>}
-            <div ref={node} className="map" style={{ height: '260px' }} />
+            <div ref={node} className="map" style={{ height: height + 'px' }} />
             {tile === 'error' && <p className="error">Map tiles unavailable.</p>}
-            <p className="muted text-xs mt-1">Click the map to select the {label} location. {value?.coordinates ? `Selected: ${value.coordinates[1].toFixed(5)}, ${value.coordinates[0].toFixed(5)}` : 'No pin placed yet.'}</p>
+            <p className="muted text-xs mt-1">{compact ? 'Tap the map to place the entrance pin.' : <>Click the map to select the {label} location. {value?.coordinates ? `Selected: ${value.coordinates[1].toFixed(5)}, ${value.coordinates[0].toFixed(5)}` : 'No pin placed yet.'}</>}</p>
         </div>
     );
 }
