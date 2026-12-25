@@ -7,6 +7,7 @@ import {
 } from './domain.js';
 import { findDistrictForPoint, resolveDistrict, isInsideVidarbha } from './vidarbha.js';
 import { audit } from './audit.js';
+import { assertNoRestrictedZone } from './restricted-zones.js';
 import { must, escapeRegex } from '../middleware/http.js';
 import { parse, id } from './validation.js';
 
@@ -126,6 +127,7 @@ export async function lifecycle(req, p, act, b, s, { automatic = false } = {}) {
         if (!a && p.ownershipType !== 'BUSINESS') fail(422, 'AREA_REQUIRED', 'Select an area');
         validateSurvey(p);
         checkSurveyLimits(p, a);
+        await assertNoRestrictedZone(p, s);
         if (await Media.exists({ parkingId: p._id, status: { $in: ['PENDING', 'FAILED'] } }).session(s))
             fail(422, 'MEDIA_NOT_READY', 'Complete or remove pending/failed media');
         const others = await Parking.find({
@@ -147,9 +149,11 @@ export async function lifecycle(req, p, act, b, s, { automatic = false } = {}) {
         if (!a && p.ownershipType !== 'BUSINESS') fail(422, 'AREA_REQUIRED', 'Select an area');
         validateSurvey(p);
         checkSurveyLimits(p, a);
+        await assertNoRestrictedZone(p, s);
         const dist = resolveDistrict(p.district || a?.district);
         Object.assign(patch, {
             publishedAt: now,
+            restrictedZoneIds: [],
             publishedBy: req.user._id,
             parkingCode: p.parkingCode || publicCode(p._id, dist?.code || 'NGP')
         });

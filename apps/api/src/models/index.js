@@ -218,6 +218,7 @@ const parking = new Schema({
     surveyDate: Date,
     entrance: { type: point, default: undefined },
     boundary: { type: polygon, validate: v => v == null || validBoundary(v), default: undefined },
+    restrictedZoneIds: [ref('RestrictedZone')],
     exit: { type: point, default: undefined },
     division: String,
     district: String,
@@ -264,6 +265,7 @@ const parking = new Schema({
 }, stamp);
 parking.index({ entrance: '2dsphere' });
 parking.index({ boundary: '2dsphere' });
+parking.index({ restrictedZoneIds: 1 });
 parking.index({ parkingCode: 1 }, { unique: true, sparse: true });
 parking.index({ status: 1, ward: 1, locality: 1 });
 parking.index({ status: 1, district: 1, taluka: 1, ownershipType: 1 });
@@ -374,6 +376,8 @@ audit.index({ district: 1, createdAt: -1 });
 const report = new Schema({
     reference: { type: String, unique: true, required: true },
     parkingId: ref('Parking'),
+    restrictedZoneId: ref('RestrictedZone'),
+    areaId: ref('Area'),
     division: String,
     district: String,
     taluka: String,
@@ -396,6 +400,24 @@ report.index({ status: 1, createdAt: -1 });
 report.index({ district: 1, status: 1, createdAt: -1 });
 report.index({ parkingId: 1, createdAt: -1 });
 report.index({ coordinates: '2dsphere' });
+
+const restrictedZone = new Schema({
+    name: { type: String, trim: true, required: true, maxlength: 150 },
+    reason: { type: String, trim: true, required: true, maxlength: 500 },
+    boundary: { type: polygon, required: true, validate: validBoundary },
+    division: { type: String, required: true },
+    district: { type: String, required: true },
+    taluka: String,
+    areaId: ref('Area'),
+    active: { type: Boolean, default: true },
+    sourceReportId: ref('Report'),
+    createdBy: ref('User', true),
+    updatedBy: ref('User', true),
+    version: { type: Number, default: 1, min: 1 }
+}, stamp);
+restrictedZone.index({ boundary: '2dsphere' });
+restrictedZone.index({ district: 1, active: 1 });
+restrictedZone.index({ sourceReportId: 1 }, { unique: true, sparse: true });
 
 const event = new Schema({
     type: String,
@@ -423,6 +445,7 @@ export const Media = mongoose.model('Media', media, 'parkingMedia');
 export const Review = mongoose.model('Review', review, 'reviewEvents');
 export const Audit = mongoose.model('Audit', audit, 'auditLogs');
 export const Report = mongoose.model('Report', report, 'citizenReports');
+export const RestrictedZone = mongoose.model('RestrictedZone', restrictedZone, 'restrictedZones');
 export const Event = mongoose.model('Event', event, 'analyticsEvents');
 
-export const models = [User, Area, Session, AdminGeography, Business, Parking, ParkingRevision, SurveyAssignment, Media, Review, Audit, Report, Event];
+export const models = [User, Area, Session, AdminGeography, Business, Parking, ParkingRevision, SurveyAssignment, Media, Review, Audit, Report, RestrictedZone, Event];

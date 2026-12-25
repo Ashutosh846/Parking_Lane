@@ -91,3 +91,14 @@
     .map-first .search-form .primary, .map-first .search-form .secondary { padding:8px 6px; font-size:12px; }
     .map-first .public-header .brand small { display:none; }
 }
+
+/* Blocked-entrance reporting and restricted-zone review */
+.report-location { padding:14px; border:1px solid #c4d5dd; border-radius:12px; background:#f4f8fa; }
+.report-location p { margin:6px 0; overflow-wrap:anywhere; }
+.report-card { scroll-margin-top:90px; }
+.report-card-selected { outline:2px solid #0d9488; outline-offset:2px; }
+:root[data-theme=dark] .report-location { background:#17283a; border-color:#334155; }
+@media(max-width:600px) {
+    .public-header nav { flex-wrap:wrap; justify-content:flex-end; }
+    .public-header nav a[href="/report/new"] { color:#b91c1c; }
+}

@@ -8,7 +8,8 @@ import { Users, Areas, AuditPage, OwnersAdmin, AssignmentsAdmin } from './Admin'
 import { OwnerLogin, OwnerRegister, OwnerLayout, OwnerRoutes } from './Owner';
 import { R, ToastProvider } from './ui';
 import { staffLandingPath } from './staff-navigation';
-import { Reports, Analytics, CodePage, ReportTracking } from './Extensions';
+import { Reports, Analytics, CodePage, ReportTracking, ReportSubmission } from './Extensions';
+import { RestrictedZones } from './RestrictedZones';
 import './styles.css';
 import './map-first.css';
 
@@ -43,6 +44,7 @@ function App() {
                         <Route path="/" element={<PublicHome />} />
                         <Route path="/parking/:id" element={<PublicDetail />} />
                         <Route path="/p/:code" element={<CodePage />} />
+                        <Route path="/report/new" element={<ReportSubmission />} />
                         <Route path="/report/:reference" element={<ReportTracking />} />
                         <Route path="/about" element={<About />} />
 
@@ -67,7 +69,8 @@ function App() {
                             <Route path="areas" element={<Guard roles={[R.A]}><Areas /></Guard>} />
                             <Route path="assignments" element={<Guard roles={[R.A, R.S]}><AssignmentsAdmin /></Guard>} />
                             <Route path="users" element={<Guard roles={[R.A]}><Users /></Guard>} />
-                            <Route path="reports" element={<Guard roles={[R.A]}><Reports /></Guard>} />
+                            <Route path="reports" element={<Guard roles={[R.A, R.T]}><Reports /></Guard>} />
+                            <Route path="restricted-zones" element={<Guard roles={[R.A, R.T]}><RestrictedZones /></Guard>} />
                             <Route path="analytics" element={<Guard roles={[R.A]}><Analytics /></Guard>} />
                             <Route path="audit" element={<AuditPage />} />
                             <Route path="profile" element={<Profile />} />

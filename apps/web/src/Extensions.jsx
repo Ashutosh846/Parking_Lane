@@ -1,21 +1,52 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, useParams, Navigate } from 'react-router-dom';
 import { get, api, send, qs } from './api';
 import { Title, Field, State, useLoad, ErrorNote, PageNav, Status, fmtDate, VIDARBHA_DISTRICTS } from './ui';
 import { useGps } from './use-gps';
-import { MapView } from './Map';
+import { MapView, PointPicker } from './Map';
+import { useAuth } from './Auth';
+import { R } from './ui';
+import { prepareImage } from './prepare-image';
 
-const categories = ['INCORRECT_INFORMATION', 'BLOCKED_ENTRANCE', 'CONSTRUCTION', 'UNAUTHORIZED_CHARGES', 'UNSAFE', 'INCORRECT_TIMINGS', 'INCORRECT_BOUNDARIES', 'NO_LONGER_PERMITTED', 'DAMAGED_SIGN', 'SUGGEST_LOCATION'];
 const statuses = ['SUBMITTED', 'UNDER_REVIEW', 'ASSIGNED', 'RESOLVED', 'REJECTED', 'DUPLICATE'];
 const label = s => s.replaceAll('_', ' ').toLowerCase().replace(/^./, x => x.toUpperCase());
 
-export function ReportForm({ parkingId }) {
-    const [category, setCategory] = useState(parkingId ? categories[0] : 'SUGGEST_LOCATION');
+const pointUrl = p => {
+    const [lng, lat] = p.coordinates;
+    return 'https://www.openstreetmap.org/?mlat=' + lat + '&mlon=' + lng + '#map=19/' + lat + '/' + lng;
+};
+const nextStatuses = {
+    SUBMITTED:['UNDER_REVIEW','REJECTED','DUPLICATE'],
+    UNDER_REVIEW:['ASSIGNED','RESOLVED','REJECTED','DUPLICATE'],
+    ASSIGNED:['UNDER_REVIEW','RESOLVED','REJECTED','DUPLICATE'],
+    RESOLVED:[], REJECTED:[], DUPLICATE:[]
+};
+
+export function ReportForm({ parkingId, expanded = false }) {
     const [description, setDescription] = useState('');
     const [contact, setContact] = useState('');
     const [consent, setConsent] = useState(false);
     const [gps, setGps] = useState(null);
     const location = useGps();
+    const [mapOpen, setMapOpen] = useState(false);
+    const locationVersion = useRef(0);
+    const [source, setSource] = useState(null);
+    const [accuracy, setAccuracy] = useState(null);
+    const [lat, lng] = gps ? [gps.coordinates[1], gps.coordinates[0]] : [null, null];
+    const address = useLoad(async () => {
+        if (lat === null) return null;
+        const r = await get('/public/location-details?' + qs({ lat, lng }));
+        return { ...r.details, requestedLat:lat, requestedLng:lng };
+    }, [lat, lng]);
+    const details = address.data?.requestedLat === lat && address.data?.requestedLng === lng ? address.data : null;
+    function attachGps() {
+        const request = ++locationVersion.current;
+        location.locate(p => {
+            if (request !== locationVersion.current) return;
+            setGps({type:'Point',coordinates:[p.coords.longitude,p.coords.latitude]});
+            setSource('Browser GPS'); setAccuracy(p.coords.accuracy);
+        });
+    }
     const [website, setWebsite] = useState('');
     const [file, setFile] = useState(null);
     const [uploadError, setUploadError] = useState(null);
@@ -28,16 +59,18 @@ export function ReportForm({ parkingId }) {
         setBusy(true);
         setError(null);
         try {
-            if (file && file.size > 2 * 1024 * 1024) throw Error('Evidence must be 2 MB or smaller');
+            if (!gps) throw Error('Select the blocked entrance location first.');
+            const photo = file ? await prepareImage(file, 'PHOTO', true, 2 * 1024 * 1024) : null;
+            if (photo) setFile(photo);
             const r = await send('/public/reports', 'POST', {
-                parkingId, category, description,
-                ...(gps ? { coordinates: gps } : {}),
+                parkingId, category:'BLOCKED_ENTRANCE', description,
+                coordinates:gps,
                 ...(contact && consent ? { contact, contactConsent: true } : {}),
                 website
             });
             setReceipt(r);
-            if (file) {
-                try { await api('/public/reports/' + r.reference + '/evidence', { method: 'POST', binary: file, headers: { 'Content-Type': file.type } }); }
+            if (photo) {
+                try { await api('/public/reports/' + r.reference + '/evidence', { method: 'POST', binary: photo, headers: { 'Content-Type': photo.type } }); }
                 catch (err) { setUploadError(err); }
             }
         } catch (err) { setError(err); }
@@ -45,8 +78,8 @@ export function ReportForm({ parkingId }) {
     }
 
     return (
-        <details className="panel mt-3">
-            <summary>Report issue {parkingId ? '' : '/ suggest parking'}</summary>
+        <details className="panel mt-3" open={expanded || undefined}>
+            <summary>Report blocked entrance</summary>
             {receipt ? (
                 <div role="status">
                     <p>Report submitted. Save your private tracking reference:</p>
@@ -67,22 +100,42 @@ export function ReportForm({ parkingId }) {
                 </div>
             ) : (
                 <form className="form-stack mt-3" onSubmit={submit}>
-                    <Field label="Category"><select value={category} onChange={e => setCategory(e.target.value)}>{(parkingId ? categories : ['SUGGEST_LOCATION']).map(c => <option key={c} value={c}>{label(c)}</option>)}</select></Field>
-                    <Field label="Description"><textarea minLength={15} maxLength={1500} required value={description} onChange={e => setDescription(e.target.value)} /></Field>
-                    <button type="button" className="secondary" disabled={location.busy} onClick={() => location.locate(p => setGps({ type: 'Point', coordinates: [p.coords.longitude, p.coords.latitude] }))}>{location.busy ? 'Locating…' : gps ? 'Refresh attached GPS' : 'Attach GPS (optional)'}</button>
-                    <ErrorNote error={location.error} />
-                    {gps && <button type='button' className='secondary' onClick={() => setGps(null)}>Remove attached GPS</button>}
-                    <Field label="Photo evidence (optional, up to 2 MB)"><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files[0] || null)} /></Field>
+                    <Field label="Describe the blocked entrance"><textarea placeholder="For example, a car is blocking the residential gate." minLength={15} maxLength={1500} required value={description} onChange={e => setDescription(e.target.value)} /></Field>
+                    <div className="report-location">
+                        <strong>Blocked entrance location (required)</strong>
+                        <div className="flex flex-wrap gap-2 mt-2">
+                            <button type="button" className="secondary" disabled={location.busy} onClick={attachGps}>{location.busy ? 'Locating…' : gps ? 'Refresh GPS' : 'Attach my GPS'}</button>
+                            <button type="button" className="secondary" onClick={() => setMapOpen(x => !x)}>{mapOpen ? 'Close map' : 'Open map / select entrance'}</button>
+                        </div>
+                        <ErrorNote error={location.error} />
+                        {gps ? <div className="mt-2">
+                            <b>{source}</b>
+                            <p className="muted">{lat.toFixed(6)}, {lng.toFixed(6)}{Number.isFinite(accuracy) ? ' · accuracy ±' + Math.round(accuracy) + ' m' : ''}</p>
+                            <p>{details?.address || [details?.locality, details?.taluka, details?.district].filter(Boolean).join(', ') || (address.loading ? 'Looking up address…' : 'Street address unavailable; exact coordinates attached.')}</p>
+                            <a href={pointUrl(gps)} target="_blank" rel="noreferrer">Open selected point in map ↗</a>
+                        </div> : <p className="muted mt-2">Attach GPS or select the affected gate on the map.</p>}
+                        {mapOpen && <div className="mt-2"><PointPicker enableArcgis showGps={false} label="blocked entrance" value={gps} onChange={pt => { locationVersion.current++; setGps(pt); setSource('Map-selected point'); setAccuracy(null); }} /></div>}
+                    </div>
+                    <Field label="Upload photo (optional)"><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setFile(e.target.files[0] || null)} /></Field>
+                    <small className="muted">JPEG, PNG or WebP. Large photos up to 10 MB are compressed to 2 MB before upload. Avoid capturing faces and unrelated private details.</small>
                     <Field label="Contact (optional)"><input value={contact} maxLength={150} onChange={e => setContact(e.target.value)} /></Field>
                     <label className="check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I consent to use of my contact details for this report.</label>
                     <div hidden><input tabIndex={-1} autoComplete="off" value={website} onChange={e => setWebsite(e.target.value)} /></div>
                     <p className="muted">Your report does not change official parking records. Do not include personal details in the description.</p>
                     <ErrorNote error={error} />
-                    <button className="primary" disabled={busy || (!!contact && !consent)}>{busy ? 'Submitting…' : 'Submit report'}</button>
+                    <button className="primary" disabled={busy || !gps || location.busy || (!!contact && !consent)}>{busy ? 'Submitting…' : 'Submit report'}</button>
                 </form>
             )}
         </details>
     );
+}
+
+export function ReportSubmission() {
+    return <main className="public-detail">
+        <Link to="/">← Parking map</Link>
+        <Title title="Report a blocked entrance" subtitle="Identify the affected gate and send the location to NMC Admin and Traffic Police." />
+        <ReportForm expanded />
+    </main>;
 }
 
 export function ReportTracking() {
@@ -97,11 +150,14 @@ export function ReportTracking() {
     );
 }
 
-function ReportRow({ r, users, reload }) {
+function ReportRow({ r, users, reload, selected }) {
     const [status, setStatus] = useState(r.status), [priority, setPriority] = useState(r.priority), [assignedTo, setAssigned] = useState(r.assignedTo || ''), [note, setNote] = useState('');
     const [evidence, setEvidence] = useState(null), [contact, setContact] = useState(null), [error, setError] = useState(null), [busy, setBusy] = useState(false);
+    useEffect(() => {
+        setStatus(r.status); setPriority(r.priority); setAssigned(r.assignedTo || '');
+    }, [r.status, r.priority, r.assignedTo]);
     return (
-        <article className="panel form-stack">
+        <article id={'report-' + r._id} className={'panel form-stack report-card' + (selected ? ' report-card-selected' : '')}>
             <div className="flex justify-between"><b>{label(r.category)} {r.district ? `· ${r.district}` : ''}</b><Status value={r.status} /></div>
             <small>{r.reference} · {fmtDate(r.createdAt)}</small>
             <p>{r.description}</p>
@@ -110,12 +166,19 @@ function ReportRow({ r, users, reload }) {
             {r.contactConsent && <button className="secondary" onClick={async () => { try { setContact((await get('/staff/reports/' + r._id + '/contact')).contact || 'No contact provided'); } catch (e) { setError(e); } }}>View consented contact</button>}
             {contact && <p>{contact}</p>}
             {r.parkingId && <Link to={'/staff/parking/' + r.parkingId}>Inspect parking</Link>}
-            {r.coordinates && <a href={`https://www.openstreetmap.org/?mlat=${r.coordinates.coordinates[1]}&mlon=${r.coordinates.coordinates[0]}#map=17/${r.coordinates.coordinates[1]}/${r.coordinates.coordinates[0]}`} target="_blank" rel="noreferrer">Report coordinates ↗</a>}
-            <form className="form-stack" onSubmit={async e => { e.preventDefault(); setBusy(true); setError(null); try { await send('/staff/reports/' + r._id, 'PATCH', { status, priority, ...(assignedTo ? { assignedTo } : {}), note }); setNote(''); reload(); } catch (err) { setError(err); } finally { setBusy(false); } }}>
+            {r.coordinates && <div className="report-location form-stack">
+                <b>Reported entrance</b>
+                <span>{r.coordinates.coordinates[1].toFixed(6)}, {r.coordinates.coordinates[0].toFixed(6)}</span>
+                <a href={pointUrl(r.coordinates)} target="_blank" rel="noreferrer">Open reported point in map ↗</a>
+                {r.category === 'BLOCKED_ENTRANCE' && (r.restrictedZoneId
+                    ? <Link className="secondary" to={'/staff/restricted-zones?zoneId=' + r.restrictedZoneId}>View / edit restricted zone</Link>
+                    : !['REJECTED','DUPLICATE'].includes(r.status) && <Link className="primary" to={'/staff/restricted-zones?reportId=' + r._id}>Take action — create restricted zone</Link>)}
+            </div>}
+            <form className="form-stack" onSubmit={async e => { e.preventDefault(); setBusy(true); setError(null); try { await send('/staff/reports/' + r._id, 'PATCH', { status, priority, ...(assignedTo && assignedTo !== (r.assignedTo || '') ? { assignedTo } : {}), note }); setNote(''); reload(); } catch (err) { setError(err); } finally { setBusy(false); } }}>
                 <div className="form-grid">
-                    <Field label="Status"><select value={status} onChange={e => setStatus(e.target.value)}>{statuses.map(s => <option key={s}>{s}</option>)}</select></Field>
+                    <Field label="Status"><select value={status} onChange={e => setStatus(e.target.value)}>{[r.status, ...(nextStatuses[r.status] || [])].map(s => <option key={s}>{s}</option>)}</select></Field>
                     <Field label="Priority"><select value={priority} onChange={e => setPriority(e.target.value)}>{['LOW', 'NORMAL', 'HIGH', 'URGENT'].map(s => <option key={s}>{s}</option>)}</select></Field>
-                    <Field label="Assigned officer"><select value={assignedTo} onChange={e => setAssigned(e.target.value)}><option value="">Choose officer</option>{users.map(u => <option key={u._id} value={u._id}>{u.name}</option>)}</select></Field>
+                    <Field label="Assigned officer"><select value={assignedTo} onChange={e => setAssigned(e.target.value)}><option value="">Choose officer</option>{r.assignedTo && !users.some(u => u._id === r.assignedTo) && <option value={r.assignedTo}>Current assigned officer</option>}{users.map(u => <option key={u._id} value={u._id}>{u.name}</option>)}</select></Field>
                 </div>
                 <Field label="Resolution / update note"><input value={note} onChange={e => setNote(e.target.value)} minLength={3} maxLength={1000} required /></Field>
                 <ErrorNote error={error} />
@@ -129,10 +192,12 @@ function ReportRow({ r, users, reload }) {
 export function Reports() {
     const [status, setStatus] = useState(''), [district, setDistrict] = useState(''), [page, setPage] = useState(1);
     const s = useLoad(() => api('/staff/reports?' + qs({ status, district, page, limit: 20 })), [status, district, page]);
-    const users = useLoad(() => get('/staff/users?active=true&limit=100'));
+    const {user} = useAuth();
+    const [selectedReport, setSelectedReport] = useState(null);
+    const users = useLoad(() => user.role === R.T ? Promise.resolve([user]) : get('/staff/users?active=true&limit=100'), [user.role,user._id]);
     return (
         <>
-            <Title title="Citizen reports" subtitle="District-wise reports within your jurisdiction (does not alter official parking directly)" />
+            <Title title="Citizen reports" subtitle="Select a reported entrance on the map to inspect evidence, update its status, or protect the entrance." />
             <div className="toolbar">
                 <Field label="Filter status"><select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}><option value="">All statuses</option>{statuses.map(s => <option key={s}>{s}</option>)}</select></Field>
                 <Field label="District"><select value={district} onChange={e => { setDistrict(e.target.value); setPage(1); }}><option value="">All districts</option>{VIDARBHA_DISTRICTS.map(d => <option key={d.code} value={d.name}>{d.name}</option>)}</select></Field>
@@ -140,8 +205,8 @@ export function Reports() {
             <State state={s}>
                 {r => (
                     <div className="form-stack">
-                        {r.data.some(x => x.coordinates) && <div className="inventory-map"><MapView records={r.data.filter(x => x.coordinates).map(x => ({ _id: x._id, name: x.category, entrance: x.coordinates, report: true }))} fit showLegend={false} /></div>}
-                        {r.data.map(x => <ReportRow key={x._id} r={x} users={users.data || []} reload={s.reload} />)}
+                        {r.data.some(x => x.coordinates) && <div className="inventory-map"><MapView records={r.data.filter(x => x.coordinates).map(x => ({ _id: x._id, name: label(x.category), entrance: x.coordinates, report: true }))} selected={selectedReport} onSelect={p => { setSelectedReport(p._id); requestAnimationFrame(() => document.getElementById('report-' + p._id)?.scrollIntoView({behavior:'smooth',block:'start'})); }} fit enableArcgis showRestrictedZones /></div>}
+                        {r.data.map(x => <ReportRow key={x._id} r={x} users={(users.data || []).filter(u => [R.A,R.T,R.S].includes(u.role))} selected={selectedReport === x._id} reload={s.reload} />)}
                         {!r.data.length && <p className="empty">No reports.</p>}
                         <PageNav page={page} total={r.meta.total} limit={20} onPage={setPage} />
                     </div>

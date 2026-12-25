@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { useGps } from './use-gps';
 import { satelliteConfig } from './satellite-config';
+import { EMPTY_ZONES, usePublicRestrictedZones } from './restricted-zones-api';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
@@ -53,6 +54,24 @@ function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7, { enableAr
     return m;
 }
 
+function drawRestrictions(group, zones, excludeId, showLabel = false) {
+    group.clearLayers();
+    for (const z of zones) {
+        if (z.active === false || !z.boundary || z._id === excludeId) continue;
+        try {
+            const layer = L.geoJSON(z.boundary, {
+                pmIgnore: true, interactive: showLabel,
+                style: {color:'#dc2626', fillColor:'#ef4444', weight:3, dashArray:'6 4', fillOpacity:.35}
+            }).addTo(group);
+            if (showLabel) {
+                const label = document.createElement('span');
+                label.textContent = 'No parking · ' + (z.name || 'Protected entrance');
+                layer.bindTooltip(label);
+            }
+        } catch { /* Skip malformed historical boundaries. */ }
+    }
+}
+
 function useFullScreen() {
     const [full, setFull] = useState(false);
     useEffect(() => {
@@ -67,9 +86,11 @@ export function MapView({
     records = [], target, radius, selected, onSelect, onBounds, onPick,
     picking = false, fit = false, fullControl = true, routes, origin, demand,
     showLegend = true, districts = [], selectedDistrict = '', onSelectDistrict,
-    initialCenter, initialZoom, enableArcgis = false
+    initialCenter, initialZoom, enableArcgis = false, showRestrictedZones = false, restrictedZones = EMPTY_ZONES, fitRestricted = false
 }) {
-    const node = useRef(), map = useRef(), group = useRef(), boundaryGroup = useRef(), outer = useRef();
+    const node = useRef(), map = useRef(), group = useRef(), boundaryGroup = useRef(), restrictionGroup = useRef(), outer = useRef();
+    const restricted = usePublicRestrictedZones(showRestrictedZones);
+    const visibleZones = showRestrictedZones ? restricted.zones : restrictedZones;
     const callbacks = useRef({});
     callbacks.current = { onSelect, onBounds, onPick, picking, onSelectDistrict };
     const [tile, setTile] = useState('loading'), [full, toggle] = useFullScreen();
@@ -77,6 +98,7 @@ export function MapView({
     useEffect(() => {
         const m = map.current = init(node.current, setTile, initialCenter || VIDARBHA_CENTER, initialZoom || 7, { enableArcgis, layerControlPosition: fullControl ? 'topleft' : 'topright' });
         boundaryGroup.current = L.featureGroup().addTo(m);
+        restrictionGroup.current = L.featureGroup().addTo(m);
         group.current = L.featureGroup().addTo(m);
         const emit = () => callbacks.current.onBounds?.(m.getBounds().toBBoxString());
         m.on('moveend', emit);
@@ -89,6 +111,13 @@ export function MapView({
         obs.observe(node.current);
         return () => { obs.disconnect(); m.remove(); map.current = null; };
     }, []);
+
+    useEffect(() => {
+        const g = restrictionGroup.current;
+        if (!g || !map.current) return;
+        drawRestrictions(g, visibleZones, undefined, true);
+        if (fitRestricted && g.getBounds().isValid()) map.current.fitBounds(g.getBounds(), {padding:[30,30],maxZoom:18});
+    }, [visibleZones, fitRestricted]);
 
     // Render Vidarbha district GeoJSON boundaries and highlight selected district
     useEffect(() => {
@@ -268,11 +297,12 @@ export function MapView({
                     {[['green', 'Permitted'], ['blue', 'Paid'], ['amber', 'Time restricted'], ['red', 'Closure / safety'], ['gray', 'Inactive / demo'], ['purple', 'Authority review']].map(([k, v]) => (
                         <span key={k}><i style={{ background: palette[k] }} />{v}</span>
                     ))}
+                    {(showRestrictedZones || restrictedZones.length > 0) && <span><i style={{background:'#dc2626'}} /> No parking / protected entrance</span>}
                     <span><b>P</b> Government-managed</span>
                     <span><b>B</b> Business-managed</span>
                 </details>
             )}
-            {tile === 'loading' && <div className="tile-note">Loading map…</div>}
+            {(restricted.error || tile === 'loading') && <div className="tile-note" role="status">{restricted.error ? 'Restricted zones unavailable — verify before parking.' : 'Loading map…'}</div>}
             {tile === 'error' && <div role="status" className="tile-note">Some map tiles unavailable. Check internet connection.</div>}
         </div>
     );
@@ -305,7 +335,9 @@ export function ParkingMapPreview({ p }) {
     return <figure className="parking-map-preview"><div ref={node} aria-label="Mapped parking area" /><figcaption>{satellite && !failed ? 'Satellite imagery · mapped parking boundary' : failed ? 'Street map · mapped parking boundary (satellite unavailable)' : 'Street map · mapped parking boundary'}</figcaption></figure>;
 }
 
-export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false, areaBoundary, initialCenter, enableArcgis = false }) {
+export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false, areaBoundary, initialCenter, initialZoom, enableArcgis = false, showRestrictedZones = false, referencePoint, excludeZoneId, restrictedMode = false }) {
+    const restricted = usePublicRestrictedZones(showRestrictedZones);
+    const restrictionLayer = useRef();
     const node = useRef(), map = useRef(), tools = useRef(), callback = useRef(onChange), placingRef = useRef(''), gpsLayer = useRef(), areaLayer = useRef();
     callback.current = onChange;
     const gps = useGps();
@@ -314,8 +346,16 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
 
     useEffect(() => {
         const startCenter = entrance?.coordinates ? [entrance.coordinates[1], entrance.coordinates[0]] : (initialCenter || VIDARBHA_CENTER);
-        const startZoom = entrance?.coordinates ? 17 : (initialCenter ? 12 : 7);
+        const startZoom = initialZoom ?? (entrance?.coordinates ? 17 : (initialCenter ? 12 : 7));
         const m = map.current = init(node.current, setTile, startCenter, startZoom, { enableArcgis });
+        restrictionLayer.current = L.featureGroup().addTo(m);
+        if (validPoint(referencePoint)) {
+            L.marker([referencePoint.coordinates[1], referencePoint.coordinates[0]], {
+                icon:L.divIcon({className:'entrance-icon', html:'!', iconSize:[29,29],iconAnchor:[14,14]}),
+                title:'Reported blocked entrance', pmIgnore:true, interactive:false
+            }).addTo(m);
+        }
+        const drawColor = restrictedMode ? '#dc2626' : '#0d9488';
         const g = L.featureGroup().addTo(m);
         let pins = {}, history = [], index = -1, restoring = false;
 
@@ -356,7 +396,7 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
         function restore(d) {
             restoring = true;
             g.clearLayers();
-            for (const [ring] of d.boundary?.coordinates || []) add(L.polygon(ring.map(([x, y]) => [y, x]), { color: '#0d9488' }));
+            for (const [ring] of d.boundary?.coordinates || []) add(L.polygon(ring.map(([x, y]) => [y, x]), { color: drawColor }));
             if (!areaMode) { setPin('entrance', d.entrance); setPin('exit', d.exit); }
             restoring = false;
         }
@@ -375,7 +415,7 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
             drawRectangle: true, drawPolygon: true, drawCircle: false, drawText: false,
             cutPolygon: false, rotateMode: false, dragMode: true, editMode: true, removalMode: true
         });
-        m.pm.setGlobalOptions({ allowSelfIntersection: false, pathOptions: { color: '#0d9488' } });
+        m.pm.setGlobalOptions({ allowSelfIntersection: false, pathOptions: { color: drawColor } });
         m.on('pm:create', e => { add(e.layer); emit(); });
         m.on('pm:remove', e => { g.removeLayer(e.layer); emit(); });
         m.on('click', e => {
@@ -403,8 +443,12 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
         };
         const obs = new ResizeObserver(() => m.invalidateSize({ pan: false }));
         obs.observe(node.current);
-        return () => { obs.disconnect(); m.remove(); map.current = null; gpsLayer.current = null; areaLayer.current = null; };
+        return () => { obs.disconnect(); m.remove(); map.current = null; gpsLayer.current = null; areaLayer.current = null; restrictionLayer.current = null; };
     }, []);
+
+    useEffect(() => {
+        if (restrictionLayer.current && map.current) drawRestrictions(restrictionLayer.current, restricted.zones, excludeZoneId);
+    }, [restricted.zones, excludeZoneId]);
 
     useEffect(() => {
         areaLayer.current?.remove(); areaLayer.current = null;
@@ -452,15 +496,16 @@ export function MapEditor({ boundary, entrance, exit, onChange, areaMode = false
                 <button type="button" className="secondary" onClick={() => setFull(x => !x)}>{full ? 'Exit full screen' : '⛶ Full screen'}</button>
             </div>
             {gps.error && <p role="alert" className="error">{gps.error.message}</p>}
-            {gpsInfo && <p role="status" className="muted mb-2">Current location: {gpsInfo.lat.toFixed(5)}, {gpsInfo.lng.toFixed(5)}{Number.isFinite(gpsInfo.accuracy) ? ' · accuracy ±'+Math.round(gpsInfo.accuracy)+' m' : ''}. Draw the parking outline separately.</p>}
+            {gpsInfo && <p role="status" className="muted mb-2">Current location: {gpsInfo.lat.toFixed(5)}, {gpsInfo.lng.toFixed(5)}{Number.isFinite(gpsInfo.accuracy) ? ' · accuracy ±'+Math.round(gpsInfo.accuracy)+' m' : ''}. Draw the area outline separately.</p>}
             <div ref={node} className="map editor-map" />
             {tile === 'error' && <p className="error">Map tiles unavailable.</p>}
-            <p className="muted">Draw separate zones and edit with the map toolbar. E = entrance; X = exit.</p>
+            {restricted.error && <p role="alert" className="error">Restricted zones currently unavailable.</p>}
+            <p className="muted">{restrictedMode ? 'Draw the no-parking boundary around the protected entrance. The ! marker is the reported location.' : 'Draw separate zones and edit with the map toolbar. E = entrance; X = exit. Red dashed areas are active no-parking zones.'}</p>
         </div>
     );
 }
 
-export function PointPicker({ value, onChange, initialCenter }) {
+export function PointPicker({ value, onChange, initialCenter, enableArcgis = false, showGps = true, label = "establishment" }) {
     const node = useRef(), map = useRef(), marker = useRef(), cb = useRef(onChange);
     cb.current = onChange;
     const gps = useGps();
@@ -469,7 +514,7 @@ export function PointPicker({ value, onChange, initialCenter }) {
     useEffect(() => {
         const start = value?.coordinates ? [value.coordinates[1], value.coordinates[0]] : (initialCenter || VIDARBHA_CENTER);
         const zoom = value?.coordinates ? 16 : (initialCenter ? 11 : 7);
-        const m = map.current = init(node.current, setTile, start, zoom);
+        const m = map.current = init(node.current, setTile, start, zoom, {enableArcgis});
         if (value?.coordinates) {
             marker.current = L.marker([value.coordinates[1], value.coordinates[0]], { icon: entranceIcon }).addTo(m);
         }
@@ -481,12 +526,23 @@ export function PointPicker({ value, onChange, initialCenter }) {
         });
         const obs = new ResizeObserver(() => m.invalidateSize({ pan: false }));
         obs.observe(node.current);
-        return () => { obs.disconnect(); m.remove(); };
+        return () => { obs.disconnect(); m.remove(); map.current = null; marker.current = null; };
     }, []);
+
+    useEffect(() => {
+        if (!map.current) return;
+        if (!validPoint(value)) { marker.current?.remove(); marker.current = null; return; }
+        const [lng, lat] = value.coordinates;
+        const prior = marker.current?.getLatLng();
+        if (prior && prior.lat === lat && prior.lng === lng) return;
+        marker.current?.remove();
+        marker.current = L.marker([lat,lng], {icon:entranceIcon}).addTo(map.current);
+        map.current.setView([lat,lng], 18);
+    }, [value]);
 
     return (
         <div>
-            <div className="flex gap-2 mb-2">
+            {showGps && <div className="flex gap-2 mb-2">
                 <button type="button" className="secondary" disabled={gps.busy} onClick={() => gps.locate(p => {
                     if (!map.current) return;
                     const pt = { type: 'Point', coordinates: [p.coords.longitude, p.coords.latitude] };
@@ -495,11 +551,11 @@ export function PointPicker({ value, onChange, initialCenter }) {
                     map.current.setView([p.coords.latitude, p.coords.longitude], 16);
                     cb.current?.(pt);
                 })}>{gps.busy ? 'Locating…' : 'Use my GPS location'}</button>
-            </div>
+            </div>}
             {gps.error && <p role="alert" className="error">{gps.error.message}</p>}
             <div ref={node} className="map" style={{ height: '260px' }} />
             {tile === 'error' && <p className="error">Map tiles unavailable.</p>}
-            <p className="muted text-xs mt-1">Click the map to place your establishment pin. {value?.coordinates ? `Selected: ${value.coordinates[1].toFixed(5)}, ${value.coordinates[0].toFixed(5)}` : 'No pin placed yet.'}</p>
+            <p className="muted text-xs mt-1">Click the map to select the {label} location. {value?.coordinates ? `Selected: ${value.coordinates[1].toFixed(5)}, ${value.coordinates[0].toFixed(5)}` : 'No pin placed yet.'}</p>
         </div>
     );
 }

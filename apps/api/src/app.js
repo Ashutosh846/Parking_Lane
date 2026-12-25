@@ -14,6 +14,7 @@ import { mediaRoutes } from './routes/media.js';
 import { publicRoutes } from './routes/public.js';
 import { ownerRoutes } from './routes/owners.js';
 import { publicExtensions, staffExtensions } from './routes/extensions.js';
+import { publicRestrictedZones, staffRestrictedZones } from './routes/restricted-zones.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -41,10 +42,10 @@ app.get('/api/v1/health', (req, res) =>
         : res.status(503).json({ success: false, error: { code: 'UNAVAILABLE', message: 'Service unavailable' } })
 );
 
-app.use('/api/v1/public', publicExtensions, publicRoutes);
+app.use('/api/v1/public', publicRestrictedZones, publicExtensions, publicRoutes);
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/owners', ownerRoutes);
-app.use('/api/v1/staff', auth, adminRoutes, staffExtensions, parkingRoutes, mediaRoutes);
+app.use('/api/v1/staff', auth, adminRoutes, staffRestrictedZones, staffExtensions, parkingRoutes, mediaRoutes);
 app.use(notFound, errorHandler);
 
 export default app;

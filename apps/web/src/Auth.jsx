@@ -3,7 +3,7 @@ import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-route
 import { onSession, refresh, login, logout, send, clearSession } from './api';
 import { Brand, ErrorNote, Field, R, Title, statusLabel, ThemeToggle } from './ui';
 import { staffLandingPath, staffNavigation } from './staff-navigation';
-import { signInAsDemoAdmin } from './demo-admin-login';
+import { signInAsDemoAdmin, signInAsDemoTraffic } from './demo-admin-login';
 
 const Context = createContext(null);
 export const useAuth = () => useContext(Context);
@@ -69,6 +69,9 @@ export function Login() {
                     <button className="primary w-full" disabled={busy || loading}>{busy ? 'Signing in…' : 'Sign in'}</button>
                     <button type="button" className="secondary w-full" disabled={busy || loading} onClick={quickLogin}>
                         NMC Admin — Quick sign in
+                    </button>
+                    <button type="button" className="secondary w-full" disabled={busy || loading} onClick={() => signIn(() => signInAsDemoTraffic(login))}>
+                        Traffic Police — Quick sign in
                     </button>
                     <div className="flex justify-between text-sm mt-2">
                         <NavLink className="text-brand underline" to="/owner/login">Shop Owner login</NavLink>
