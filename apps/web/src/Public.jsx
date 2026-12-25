@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { get, api, qs, mediaUrl } from './api';
 import { MapView, ParkingMapPreview } from './Map';
-import { PUBLIC_MAP_CENTER, PUBLIC_MAP_ZOOM, PUBLIC_MAP_BBOX, viewportCenter, zoneInViewport } from './public-map-location';
+import { PUBLIC_MAP_CENTER, PUBLIC_MAP_ZOOM, PUBLIC_MAP_BBOX, DEFAULT_PARKING_BBOX, chooseDefaultParking, viewportCenter, zoneInViewport } from './public-map-location';
 import { usePublicRestrictedZones } from './restricted-zones-api';
 import { lookupPoint, measureBoundary } from './parking-geometry';
 import {
@@ -207,6 +207,8 @@ export function PublicHome() {
     const locationRequest = useRef(0);
     const [searchError, setSearchError] = useState(null);
     const [selected, setSelected] = useState(null);
+    const startupPending = useRef(true);
+    const startupRequest = useRef(null);
     const [selectedRestricted, setSelectedRestricted] = useState(null);
     const restrictions = usePublicRestrictedZones(true);
     const selectedZone = restrictions.zones.find(z => z._id === selectedRestricted && z.active !== false);
@@ -323,6 +325,49 @@ export function PublicHome() {
 
     const detail = useLoad(() => selected ? get('/public/parking/' + selected._id) : Promise.resolve(null), [selected?._id]);
     const records = data.data?.data || [];
+    // Use a fixed local search on startup; the viewport query may change while the map initializes.
+    // A user gesture always wins over a delayed startup response.
+    useEffect(() => {
+        let live = true;
+        const controller = new AbortController();
+        startupRequest.current = controller;
+        (async () => {
+            try {
+                if (!startupPending.current) return;
+                const candidates = [];
+                let page = 1;
+                for (;;) {
+                    const result = await api('/public/parking?' + qs({bbox:DEFAULT_PARKING_BBOX,limit:100,page}), {signal:controller.signal});
+                    if (!live || !startupPending.current) return;
+                    candidates.push(...(result.data || []));
+                    if (!result.data?.length || candidates.length >= (result.meta?.total ?? candidates.length)) break;
+                    page++;
+                }
+                const first = chooseDefaultParking(candidates);
+                startupPending.current = false;
+                if (first) {
+                    setSelected(first);
+                    setSheet(true);
+                }
+            } catch {
+                // The normal viewport query and its retry UI remain usable if startup fails.
+                if (live) startupPending.current = false;
+            }
+        })();
+        return () => { live = false; controller.abort(); if (startupRequest.current === controller) startupRequest.current = null; };
+    }, []);
+    function cancelStartupSelection() {
+        if (!startupPending.current) return;
+        startupPending.current = false;
+        startupRequest.current?.abort();
+    }
+    // Keep a valid selected parking visible while the new viewport loads, but do not
+    // retain a record if it was hidden/deactivated or a restriction now prevents its detail.
+    const selectedUnavailable = detail.error?.status === 404;
+    const mapRecords = useMemo(() => {
+        if (selectedUnavailable && selected) return records.filter(p => p._id !== selected._id);
+        return selected && !records.some(p => p._id === selected._id) ? [selected, ...records] : records;
+    }, [selected, records, selectedUnavailable]);
     // The restriction overlay polls independently; refresh parking recommendations when
     // boundaries change so a newly blocked published parking does not stay in search results.
     const restrictionSignature = useMemo(() => JSON.stringify(restrictions.zones.map(z => [z._id,z.boundary])), [restrictions.zones]);
@@ -514,7 +559,8 @@ export function PublicHome() {
     const activeItems = q.trim().length >= 2 ? suggestions : recentSearches;
 
     return (
-        <div className={'public-shell map-first ' + (full ? 'public-full' : '')}>
+        <div className={'public-shell map-first ' + (full ? 'public-full' : '')}
+            onPointerDownCapture={cancelStartupSelection} onKeyDownCapture={cancelStartupSelection} onWheelCapture={cancelStartupSelection}>
             <Header reportCenter={viewportCenter(viewport)} />
             <section className="finder-controls">
                 <button type="button" className="secondary map-full-toggle" onClick={() => setFull(x => !x)}>{full ? 'Exit full screen' : 'Full screen'}</button>
@@ -775,13 +821,15 @@ export function PublicHome() {
                 <div className="map-area">
                     <MapView
                         enableArcgis
+                        defaultSatellite
+                        fitSelected
                         initialCenter={PUBLIC_MAP_CENTER}
                         initialZoom={PUBLIC_MAP_ZOOM}
                         restrictedZones={restrictions.zones}
                         restrictedError={restrictions.error}
                         selectedRestricted={selectedZone?._id}
                         onSelectRestricted={selectRestrictedZone}
-                        records={records}
+                        records={mapRecords}
                         target={target}
                         radius={target ? radius : undefined}
                         selected={selected?._id}

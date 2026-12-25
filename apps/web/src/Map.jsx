@@ -32,7 +32,7 @@ function zoneColor(p) {
 const entranceIcon = L.divIcon({ className: 'entrance-icon', html: 'E', iconSize: [29, 29], iconAnchor: [14, 14] });
 const pointIcon = L.divIcon({ className: 'location-icon', html: '', iconSize: [18, 18], iconAnchor: [9, 9] });
 
-function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7, { enableArcgis = false, layerControlPosition = 'topright' } = {}) {
+function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7, { enableArcgis = false, defaultSatellite = false, layerControlPosition = 'topright' } = {}) {
     const m = L.map(node, { center, zoom, minZoom: 6, maxZoom: 19, zoomControl: false, preferCanvas: true });
     L.control.zoom({ position: 'bottomright' }).addTo(m);
     const street = L.tileLayer(import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -46,11 +46,27 @@ function init(node, setTileState, center = VIDARBHA_CENTER, zoom = 7, { enableAr
         layer.on('load', () => { if (m.hasLayer(layer)) setTileState?.(errors ? 'error' : 'ready'); });
         return layer;
     }
-    track(street).addTo(m);
+    track(street);
     const imagery = satelliteConfig(import.meta.env, enableArcgis);
     if (imagery) {
         const sat = track(L.tileLayer(imagery.url, { maxZoom: 19, attribution: imagery.attribution }));
         L.control.layers({ 'Street map': street, 'Satellite': sat }, null, { position: layerControlPosition, collapsed: false }).addTo(m);
+        // If every tile in the first automatic satellite load fails, give the user a usable street map.
+        // Subsequent manual layer choices are respected.
+        let initialAttempt = defaultSatellite, loaded = 0;
+        sat.on('tileload', () => { loaded++; });
+        sat.on('load', () => {
+            if (!initialAttempt) return;
+            initialAttempt = false;
+            if (m.hasLayer(sat) && loaded === 0) {
+                m.removeLayer(sat);
+                street.addTo(m);
+            }
+        });
+        (defaultSatellite ? sat : street).addTo(m);
+        m.on('baselayerchange', () => { initialAttempt = false; });
+    } else {
+        street.addTo(m);
     }
     return m;
 }
@@ -108,7 +124,7 @@ export function MapView({
     records = [], target, radius, selected, onSelect, onBounds, onPick,
     picking = false, fit = false, fullControl = true, routes, origin, demand,
     showLegend = true, districts = [], selectedDistrict = '', onSelectDistrict,
-    initialCenter, initialZoom, enableArcgis = false, showRestrictedZones = false, restrictedZones = EMPTY_ZONES, fitRestricted = false, restrictedError, selectedRestricted, onSelectRestricted
+    initialCenter, initialZoom, defaultSatellite = false, fitSelected = false, enableArcgis = false, showRestrictedZones = false, restrictedZones = EMPTY_ZONES, fitRestricted = false, restrictedError, selectedRestricted, onSelectRestricted
 }) {
     const node = useRef(), map = useRef(), group = useRef(), boundaryGroup = useRef(), restrictionGroup = useRef(), restrictionRenderer = useRef(), outer = useRef();
     const restricted = usePublicRestrictedZones(showRestrictedZones);
@@ -119,7 +135,7 @@ export function MapView({
     const [tile, setTile] = useState('loading'), [full, toggle] = useFullScreen();
 
     useEffect(() => {
-        const m = map.current = init(node.current, setTile, initialCenter || VIDARBHA_CENTER, initialZoom || 7, { enableArcgis, layerControlPosition: fullControl ? 'topleft' : 'topright' });
+        const m = map.current = init(node.current, setTile, initialCenter || VIDARBHA_CENTER, initialZoom || 7, { enableArcgis, defaultSatellite, layerControlPosition: fullControl ? 'topleft' : 'topright' });
         boundaryGroup.current = L.featureGroup().addTo(m);
         m.createPane('restrictedZones').style.zIndex = '425';
         // SVG paths only capture clicks on their actual painted areas, not the entire map canvas.
@@ -321,11 +337,24 @@ export function MapView({
 
     useEffect(() => {
         const p = records.find(x => x._id === selected);
-        if (validPoint(p?.entrance) && !routes && map.current) {
-            const [lng, lat] = p.entrance.coordinates;
-            map.current.panTo([lat, lng], { animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches });
+        if (!p || routes || !map.current) return;
+        const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        // Fit the actual recorded polygon, not just its entrance pin.
+        if (fitSelected && p.boundary) {
+            try {
+                const boundary = L.geoJSON(p.boundary).getBounds();
+                if (boundary.isValid()) {
+                    if (validPoint(p.entrance)) boundary.extend([p.entrance.coordinates[1],p.entrance.coordinates[0]]);
+                    map.current.fitBounds(boundary, {padding:[45,45], maxZoom:19, animate});
+                    return;
+                }
+            } catch { /* legacy geometry: fall back to the entrance point */ }
         }
-    }, [selected, routes]);
+        if (validPoint(p.entrance)) {
+            const [lng, lat] = p.entrance.coordinates;
+            map.current.panTo([lat, lng], { animate });
+        }
+    }, [selected, routes, fitSelected]);
 
     return (
         <div ref={outer} className={'map-frame ' + (full ? 'map-fullscreen' : '')}>
